@@ -1,0 +1,11 @@
+build/
+backup_BAD_*/
+backup/.read1/
+backup/.read2/
+
+# Kept locally, not published: the manufacturer's schematic, factory
+# firmware/EEPROM dumps of this unit, the original spec and working notes.
+Schematic_*.pdf
+backup/
+micropa50-firmware-prompt.md
+docs/STATUS.md
