@@ -139,7 +139,10 @@ shows `---` and SWR/power protection is inactive on that filter.
 
 While holding, a bar grows at the bottom and a tick sounds when the hold
 registers. The amplifier is in bypass while the menu is open. After 20 s
-without presses the menu closes without saving.
+without presses the menu closes without saving. While the PA is transmitting, a click
+or hold on the main screen is ignored (the bypass relay would switch under
+the transceiver's drive); a double click still picks the next band, applied
+after TX.
 
 ### Menu
 
@@ -296,16 +299,22 @@ cargo run --release -- --demo    # built-in board simulator, no hardware
 cargo run --release -- --list    # list serial ports
 ```
 
+![pa50top](docs/pa50top.png)
+
 | Tab | What |
 |---|---|
 | 1 Dashboard | state, band, frequency, forward power, SWR, supply, heatsink; charts of power (forward/reflected), SWR, temperature, supply and detector voltages with the protection limits; events |
-| 2 Settings | every menu setting: ←/→ pick a value, Enter writes it; `D` — factory reset |
+| 2 Settings | every menu setting: ←/→ or a click picks a value, it is saved automatically; `D` — factory reset |
 | 3 Calibration | live detector voltages and LPF, the four curves as a table and a chart; `m` meter mode, `a` add a point, `c`/`C` clear, `v` vref, `s` supply, `w` save |
 | 4 Fault log | entries with the snapshot values, `x` clears the log |
 | 5 Console | the UART log without telemetry lines and a command line |
 
 Everywhere: `R` reset a fault, `M` meter mode, `B` bias mode (asks first),
-`+`/`-` chart window 30 s … 30 min, `Space` pause, `?` keys, `q` quit.
+`+`/`-` (or the mouse wheel) chart window 30 s … 30 min, `Space` pause,
+`:` command line, `?` keys, `q` quit. Tabs, setting values and calibration
+actions can be clicked. Settings are written a moment after the last change.
+In the console `Enter` starts typing a command and `Esc` leaves the command
+line. Terminals without 24-bit colour get a 256-colour palette.
 Telemetry is requested at 250 ms (`--tele <ms>`) and again if it stops,
 e.g. after the board was reset.
 

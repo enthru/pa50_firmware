@@ -2,7 +2,9 @@
 
 use crate::link::{Link, LinkEvent};
 use crate::proto::{self, CalHeader, Fault, Msg, Telemetry};
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -137,6 +139,38 @@ pub struct LastTx {
     pub swr: String,
 }
 
+/// Calibration tab actions: hotkey, label. Also a selectable list.
+pub const CAL_ACTIONS: [(char, &str); 9] = [
+    ('m', "Meter mode on / off"),
+    ('a', "Add point: carrier power…"),
+    ('c', "Clear curve of this LPF"),
+    ('C', "Clear ALL curves"),
+    ('v', "Set vref (+5 V)…"),
+    ('s', "Set supply voltage…"),
+    ('w', "Save to EEPROM"),
+    ('D', "Load nominal values"),
+    ('g', "Re-read from the board"),
+];
+
+/// Screen areas from the last frame, for mouse clicks (filled by ui.rs).
+#[derive(Default)]
+pub struct Hits {
+    /// Tab titles: x range on the tab bar row.
+    pub tabs: Vec<(u16, u16)>,
+    pub tabs_y: u16,
+    /// Settings: y of the first row; value chips as (row, x0, x1, value index).
+    pub settings_y: u16,
+    pub setting_chips: Vec<(usize, u16, u16, usize)>,
+    pub settings_area: Rect,
+    /// Calibration actions: y of the first item.
+    pub cal_actions: Rect,
+    pub faults_area: Rect,
+    pub console_area: Rect,
+}
+
+/// Settings changed with ←/→ are written this long after the last change.
+const SETTING_APPLY_DELAY: Duration = Duration::from_millis(700);
+
 pub const WINDOWS_S: [f64; 6] = [30.0, 60.0, 120.0, 300.0, 600.0, 1800.0];
 
 pub struct App {
@@ -178,6 +212,11 @@ pub struct App {
     pub log: VecDeque<LogLine>,
     pub console_scroll: usize,
     pub input: String,
+    /// Console: keys go to the command line (otherwise hotkeys work).
+    pub input_mode: bool,
+    pending_at: Option<Instant>,
+    pub cal_sel: usize,
+    pub hits: RefCell<Hits>,
     history: Vec<String>,
     history_pos: usize,
 
@@ -224,6 +263,10 @@ impl App {
             log: VecDeque::new(),
             console_scroll: 0,
             input: String::new(),
+            input_mode: false,
+            pending_at: None,
+            cal_sel: 0,
+            hits: RefCell::new(Hits::default()),
             history: Vec::new(),
             history_pos: 0,
             status: None,
@@ -324,6 +367,9 @@ impl App {
                 self.send(format!("tele {ms}"));
                 self.tele_at = Some(Instant::now() - TELE_STALE);
             }
+        }
+        if self.pending_at.is_some_and(|t| t.elapsed() >= SETTING_APPLY_DELAY) && self.idle() {
+            self.apply_pending();
         }
         if self.status.as_ref().is_some_and(|s| s.1.elapsed() > Duration::from_secs(6)) {
             self.status = None;
@@ -441,22 +487,39 @@ impl App {
         let i = self.settings_sel;
         let n = SETTINGS[i].values.len() as i32;
         let cur = self.shown_idx(i).unwrap_or(0) as i32;
-        self.pending[i] = Some((cur + dir).rem_euclid(n) as usize);
+        self.pick_setting(i, (cur + dir).rem_euclid(n) as usize);
     }
 
-    fn apply_setting(&mut self) {
-        let i = self.settings_sel;
-        let Some(idx) = self.pending[i] else {
-            self.flash("nothing changed (←/→ to pick a value)", false);
-            return;
-        };
+    /// Chooses a value; it is written after a short pause (or at once with Enter).
+    pub fn pick_setting(&mut self, i: usize, idx: usize) {
+        self.settings_sel = i;
+        let board = self.board_value(SETTINGS[i].key);
+        let same = board.is_some_and(|b| {
+            let v = SETTINGS[i].values[idx];
+            v == b || v.trim_end_matches('m') == b.trim_end_matches('m')
+        });
+        self.pending[i] = if same { None } else { Some(idx) };
+        self.pending_at = self.pending.iter().any(Option::is_some).then(Instant::now);
+    }
+
+    /// Writes every changed setting (when the board is idle).
+    fn apply_pending(&mut self) {
+        self.pending_at = None;
         if !self.idle() {
-            self.flash("board is transmitting: settings are accepted in RX only", true);
+            self.flash("board is transmitting: settings are written in RX only", true);
             return;
         }
-        let d = &SETTINGS[i];
-        let v = d.values[idx].trim_end_matches('m');
-        self.send(format!("set {} {v}", d.key));
+        for i in 0..SETTINGS.len() {
+            if let Some(idx) = self.pending[i].take() {
+                let d = &SETTINGS[i];
+                let v = d.values[idx].trim_end_matches('m');
+                self.send(format!("set {} {v}", d.key));
+            }
+        }
+    }
+
+    pub fn pending_waiting(&self) -> bool {
+        self.pending_at.is_some()
     }
 
     // ---- Keys ----
@@ -512,20 +575,22 @@ impl App {
             }
         }
 
-        // Tab switching works everywhere.
+        // Console command line: everything is text until Esc / Enter.
+        if self.tab == Tab::Console && self.input_mode {
+            return self.console_input_key(k);
+        }
         match k.code {
             KeyCode::Tab => return self.set_tab((self.tab.index() + 1) % Tab::ALL.len()),
             KeyCode::BackTab => return self.set_tab((self.tab.index() + Tab::ALL.len() - 1) % Tab::ALL.len()),
             KeyCode::F(n @ 1..=5) => return self.set_tab(n as usize - 1),
-            _ => {}
-        }
-        if self.tab == Tab::Console {
-            return self.console_key(k);
-        }
-        match k.code {
             KeyCode::Char(c @ '1'..='5') => return self.set_tab(c as usize - '1' as usize),
-            KeyCode::Char('q') | KeyCode::Esc => {
+            KeyCode::Char('q') => {
                 self.quit = true;
+                return;
+            }
+            KeyCode::Char(':') => {
+                self.tab = Tab::Console;
+                self.input_mode = true;
                 return;
             }
             KeyCode::Char('?') => {
@@ -541,17 +606,7 @@ impl App {
                 return;
             }
             KeyCode::Char('B') => {
-                self.modal = Modal::Confirm {
-                    title: "Bias adjust mode".into(),
-                    text: vec![
-                        "TX WITHOUT RF for up to 60 s: the stage is biased, relays in TX.".into(),
-                        "A DUMMY LOAD must be connected. Read the idle current on the".into(),
-                        "supply ammeter and turn the bias trimmer.".into(),
-                        String::new(),
-                        "Any key in this program ends the mode.".into(),
-                    ],
-                    cmds: vec!["bias".into()],
-                };
+                self.ask_bias();
                 return;
             }
             KeyCode::Char('+') | KeyCode::Char('=') => {
@@ -575,7 +630,105 @@ impl App {
             Tab::Settings => self.settings_key(k),
             Tab::Calibration => self.cal_key(k),
             Tab::Faults => self.faults_key(k),
-            _ => {}
+            Tab::Console => self.console_key(k),
+            Tab::Dashboard => {}
+        }
+    }
+
+    fn ask_bias(&mut self) {
+        self.modal = Modal::Confirm {
+            title: "Bias adjust mode".into(),
+            text: vec![
+                "TX WITHOUT RF for up to 60 s: the stage is biased, relays in TX.".into(),
+                "A DUMMY LOAD must be connected. Read the idle current on the".into(),
+                "supply ammeter and turn the bias trimmer.".into(),
+                String::new(),
+                "Any key in this program ends the mode.".into(),
+            ],
+            cmds: vec!["bias".into()],
+        };
+    }
+
+    pub fn on_mouse(&mut self, m: MouseEvent) {
+        let pos = Position::new(m.column, m.row);
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {}
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let up = m.kind == MouseEventKind::ScrollUp;
+                match self.tab {
+                    Tab::Console => {
+                        self.console_scroll = if up {
+                            (self.console_scroll + 3).min(self.log.len().saturating_sub(1))
+                        } else {
+                            self.console_scroll.saturating_sub(3)
+                        }
+                    }
+                    Tab::Dashboard => {
+                        self.window_idx = if up { self.window_idx.saturating_sub(1) } else { (self.window_idx + 1).min(WINDOWS_S.len() - 1) }
+                    }
+                    Tab::Settings => {
+                        self.settings_sel = if up { self.settings_sel.saturating_sub(1) } else { (self.settings_sel + 1).min(SETTINGS.len() - 1) }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            _ => return,
+        }
+        if self.in_bias() {
+            self.send("");
+            return;
+        }
+        if !matches!(self.modal, Modal::None) {
+            if matches!(self.modal, Modal::Help) {
+                self.modal = Modal::None;
+            }
+            return;
+        }
+        let h = self.hits.borrow();
+        if m.row == h.tabs_y {
+            if let Some(i) = h.tabs.iter().position(|(a, b)| m.column >= *a && m.column < *b) {
+                drop(h);
+                return self.set_tab(i);
+            }
+            return;
+        }
+        match self.tab {
+            Tab::Settings => {
+                if let Some(&(row, _, _, idx)) = h.setting_chips.iter().find(|(r, a, b, _)| m.row == h.settings_y + *r as u16 && m.column >= *a && m.column < *b) {
+                    drop(h);
+                    self.pick_setting(row, idx);
+                } else if h.settings_area.contains(pos) && m.row >= h.settings_y && ((m.row - h.settings_y) as usize) < SETTINGS.len() {
+                    let r = (m.row - h.settings_y) as usize;
+                    drop(h);
+                    self.settings_sel = r;
+                }
+            }
+            Tab::Calibration => {
+                let a = h.cal_actions;
+                if a.contains(pos) && ((m.row - a.y) as usize) < CAL_ACTIONS.len() {
+                    let i = (m.row - a.y) as usize;
+                    drop(h);
+                    self.cal_sel = i;
+                    self.cal_action(CAL_ACTIONS[i].0);
+                }
+            }
+            Tab::Faults => {
+                let a = h.faults_area;
+                if a.contains(pos) && m.row >= a.y + 2 {
+                    let i = (m.row - a.y - 2) as usize;
+                    drop(h);
+                    if i < self.faults.len() {
+                        self.fault_sel = i;
+                    }
+                }
+            }
+            Tab::Console => {
+                let inside = h.console_area.contains(pos);
+                drop(h);
+                self.input_mode = inside;
+            }
+            Tab::Dashboard => {}
         }
     }
 
@@ -594,8 +747,13 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => self.settings_sel = (self.settings_sel + 1).min(SETTINGS.len() - 1),
             KeyCode::Left | KeyCode::Char('h') => self.cycle_setting(-1),
             KeyCode::Right | KeyCode::Char('l') => self.cycle_setting(1),
-            KeyCode::Enter => self.apply_setting(),
-            KeyCode::Backspace | KeyCode::Delete => self.pending[self.settings_sel] = None,
+            KeyCode::Enter => self.apply_pending(),
+            KeyCode::Backspace | KeyCode::Delete | KeyCode::Esc => {
+                self.pending[self.settings_sel] = None;
+                if self.pending.iter().all(Option::is_none) {
+                    self.pending_at = None;
+                }
+            }
             KeyCode::Char('g') => self.send("get"),
             KeyCode::Char('D') => {
                 self.modal = Modal::Confirm {
@@ -609,10 +767,25 @@ impl App {
     }
 
     fn cal_key(&mut self, k: KeyEvent) {
-        let lpf = self.current_lpf().map_or("--", |l| proto::LPF_NAMES[l]);
         match k.code {
-            KeyCode::Char('m') => self.toggle_meter(),
-            KeyCode::Char('a') | KeyCode::Char('p') => {
+            KeyCode::Up | KeyCode::Char('k') => self.cal_sel = self.cal_sel.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => self.cal_sel = (self.cal_sel + 1).min(CAL_ACTIONS.len() - 1),
+            KeyCode::Enter => self.cal_action(CAL_ACTIONS[self.cal_sel].0),
+            KeyCode::Char(c) => {
+                if let Some(i) = CAL_ACTIONS.iter().position(|a| a.0 == c) {
+                    self.cal_sel = i;
+                    self.cal_action(c);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cal_action(&mut self, key: char) {
+        let lpf = self.current_lpf().map_or("--", |l| proto::LPF_NAMES[l]);
+        match key {
+            'm' => self.toggle_meter(),
+            'a' => {
                 self.modal = Modal::Prompt {
                     kind: PromptKind::CalPower,
                     title: format!("Add power point — LPF {lpf}"),
@@ -623,7 +796,7 @@ impl App {
                     error: None,
                 }
             }
-            KeyCode::Char('v') => {
+            'v' => {
                 self.modal = Modal::Prompt {
                     kind: PromptKind::CalVref,
                     title: "ADC reference (+5 V)".into(),
@@ -632,7 +805,7 @@ impl App {
                     error: None,
                 }
             }
-            KeyCode::Char('s') => {
+            's' => {
                 let cur = self.tele.as_ref().map_or(String::new(), |t| format!(" Board reads {:.2} V now.", t.v));
                 self.modal = Modal::Prompt {
                     kind: PromptKind::CalVsup,
@@ -642,7 +815,7 @@ impl App {
                     error: None,
                 }
             }
-            KeyCode::Char('c') => {
+            'c' => {
                 if let Some(l) = self.current_lpf() {
                     self.modal = Modal::Confirm {
                         title: "Clear curve".into(),
@@ -653,28 +826,28 @@ impl App {
                     self.flash("no LPF selected: transmit on the band first", true);
                 }
             }
-            KeyCode::Char('C') => {
+            'C' => {
                 self.modal = Modal::Confirm {
                     title: "Clear all curves".into(),
                     text: vec!["Clear the power curves of ALL four LPFs (in RAM)?".into()],
                     cmds: vec!["cal clear all".into()],
                 }
             }
-            KeyCode::Char('w') => {
+            'w' => {
                 if self.idle() {
                     self.send("cal save");
                 } else {
                     self.flash("save in RX only", true);
                 }
             }
-            KeyCode::Char('D') => {
+            'D' => {
                 self.modal = Modal::Confirm {
                     title: "Calibration defaults".into(),
                     text: vec!["Load nominal calibration (in RAM; w saves to EEPROM)?".into()],
                     cmds: vec!["cal default".into()],
                 }
             }
-            KeyCode::Char('g') => self.send("cal"),
+            'g' => self.send("cal"),
             _ => {}
         }
     }
@@ -725,14 +898,36 @@ impl App {
         }
     }
 
+    /// Console without the command line: scrolling; Enter or : starts typing.
     fn console_key(&mut self, k: KeyEvent) {
         match k.code {
-            KeyCode::Esc => self.input.clear(),
+            KeyCode::Enter | KeyCode::Char('i') => self.input_mode = true,
+            KeyCode::Up | KeyCode::Char('k') => self.console_scroll = (self.console_scroll + 1).min(self.log.len().saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => self.console_scroll = self.console_scroll.saturating_sub(1),
+            KeyCode::PageUp => self.console_scroll = (self.console_scroll + 10).min(self.log.len().saturating_sub(1)),
+            KeyCode::PageDown => self.console_scroll = self.console_scroll.saturating_sub(10),
+            KeyCode::End | KeyCode::Char('G') => self.console_scroll = 0,
+            _ => {}
+        }
+    }
+
+    fn console_input_key(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Esc => {
+                self.input.clear();
+                self.input_mode = false;
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.input_mode = false;
+                self.on_key(k);
+            }
             KeyCode::Enter => {
                 let cmd = std::mem::take(&mut self.input);
-                if !cmd.trim().is_empty() {
-                    self.history.push(cmd.clone());
+                if cmd.trim().is_empty() {
+                    self.input_mode = false;
+                    return;
                 }
+                self.history.push(cmd.clone());
                 self.history_pos = self.history.len();
                 self.console_scroll = 0;
                 self.send(cmd.trim().to_string());
@@ -757,7 +952,6 @@ impl App {
             }
             KeyCode::PageUp => self.console_scroll = (self.console_scroll + 10).min(self.log.len().saturating_sub(1)),
             KeyCode::PageDown => self.console_scroll = self.console_scroll.saturating_sub(10),
-            KeyCode::End => self.console_scroll = 0,
             KeyCode::Char(c) => {
                 if self.input.len() < 31 {
                     self.input.push(c);

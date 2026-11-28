@@ -11,7 +11,8 @@ mod sim;
 mod ui;
 
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
+use ratatui::crossterm::execute;
 use std::time::Duration;
 
 const USAGE: &str = "\
@@ -62,20 +63,22 @@ fn main() -> Result<()> {
     let mut app = app::App::new(link, demo, tele_ms);
 
     let mut terminal = ratatui::init();
+    let _ = execute!(std::io::stdout(), EnableMouseCapture);
     let res = (|| -> Result<()> {
         while !app.quit {
             app.tick();
             terminal.draw(|f| ui::draw(f, &app))?;
             if event::poll(Duration::from_millis(100))? {
-                if let Event::Key(k) = event::read()? {
-                    if k.kind == KeyEventKind::Press {
-                        app.on_key(k);
-                    }
+                match event::read()? {
+                    Event::Key(k) if k.kind != KeyEventKind::Release => app.on_key(k),
+                    Event::Mouse(m) => app.on_mouse(m),
+                    _ => {}
                 }
             }
         }
         Ok(())
     })();
+    let _ = execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     res
 }
