@@ -1,0 +1,17 @@
+[package]
+name = "pa50top"
+version = "0.1.0"
+edition = "2024"
+description = "Terminal dashboard for the Micro PA50 alternative firmware: telemetry, settings, calibration"
+
+[dependencies]
+anyhow = "1.0.105"
+ratatui = "0.30.2"
+# No libudev: port enumeration falls back to sysfs on Linux, so the binary
+# builds without extra system packages on every platform.
+serialport = { version = "4.10.1", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

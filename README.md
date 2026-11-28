@@ -281,6 +281,34 @@ The bridge is symmetric, so SWR needs no separate calibration.
 
 Do `cal vref` first (it changes all voltage readings), then `cal vsup`.
 
+### pa50top — terminal dashboard
+
+`host/pa50top` is a cross-platform (macOS / Linux / Windows) terminal
+program in the style of `top`/`bottom` on top of the commands above: live
+telemetry with charts, settings, power calibration, the fault log and a raw
+console. No firmware changes are needed.
+
+```sh
+cd host/pa50top
+cargo run --release              # first USB-UART found (CH340, FTDI, CP210x...)
+cargo run --release -- /dev/cu.wchusbserial1410   # or COM3 on Windows
+cargo run --release -- --demo    # built-in board simulator, no hardware
+cargo run --release -- --list    # list serial ports
+```
+
+| Tab | What |
+|---|---|
+| 1 Dashboard | state, band, frequency, forward power, SWR, supply, heatsink; charts of power (forward/reflected), SWR, temperature, supply and detector voltages with the protection limits; events |
+| 2 Settings | every menu setting: ←/→ pick a value, Enter writes it; `D` — factory reset |
+| 3 Calibration | live detector voltages and LPF, the four curves as a table and a chart; `m` meter mode, `a` add a point, `c`/`C` clear, `v` vref, `s` supply, `w` save |
+| 4 Fault log | entries with the snapshot values, `x` clears the log |
+| 5 Console | the UART log without telemetry lines and a command line |
+
+Everywhere: `R` reset a fault, `M` meter mode, `B` bias mode (asks first),
+`+`/`-` chart window 30 s … 30 min, `Space` pause, `?` keys, `q` quit.
+Telemetry is requested at 250 ms (`--tele <ms>`) and again if it stops,
+e.g. after the board was reset.
+
 ## Building and flashing
 
 ```sh
@@ -359,3 +387,4 @@ not responding" — just retry.
 | `src/uart.c`, `src/i2c.c`, `src/ds18b20.c`, `src/buzzer.c` | drivers |
 | `tools/gen_font.py` | font → `src/font.c` (`make font`) |
 | `tools/uartlog.py` | UART log to a file, commands via a file |
+| `host/pa50top/` | terminal dashboard (Rust), see "pa50top" |

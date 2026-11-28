@@ -1,4 +1,5 @@
 build/
+host/pa50top/target/
 backup_BAD_*/
 backup/.read1/
 backup/.read2/
