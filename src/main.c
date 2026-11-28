@@ -14,6 +14,7 @@
 #include "cli.h"
 #include "config.h"
 #include "ds18b20.h"
+#include "faultlog.h"
 #include "freq.h"
 #include "meter.h"
 #include "protect.h"
@@ -110,8 +111,12 @@ static void service_protect_log(void)
     uart_puts_P(PSTR("protection: 0x"));
     uart_put_hex8(err);
     uart_puts_P(PSTR(" (status for details)\r\n"));
-    if ((err & (uint8_t)~s_prev_errors) && config_get()->sound >= SOUND_ALERTS) {
-        buzzer_beep(MAIN_ALARM_BEEP_MS, BUZZER_DRIVE_DC);
+    uint8_t added = (uint8_t)(err & (uint8_t)~s_prev_errors);
+    if (added) {
+        faultlog_add(added, protect_snapshot());
+        if (config_get()->sound >= SOUND_ALERTS) {
+            buzzer_beep(MAIN_ALARM_BEEP_MS, BUZZER_DRIVE_DC);
+        }
     }
     s_prev_errors = err;
 }
@@ -154,11 +159,21 @@ static void print_banner(void)
     }
 }
 
+/** While a long UART reply waits for room in the queue (uart.h): RX/TX
+ *  switching, metering and protections keep running, nothing that prints. */
+void uart_wait_hook(void)
+{
+    rf_switch_service();
+    meter_service();
+    protect_service();
+}
+
 int main(void)
 {
     /* Outputs are already safe: startup.c (.init3) — D4 = 0, relays off. */
     config_init();
     calib_init();
+    faultlog_init();
     timebase_init();
     uart_init();
     adc_init();
@@ -192,6 +207,9 @@ int main(void)
         if (rf_switch_can_block()) {
             ds18b20_service();
             service_band_save();
+            if (rf_switch_idle()) {
+                faultlog_service();
+            }
         }
         cli_service();
         ui_service();

@@ -114,9 +114,14 @@ bool calib_add_point(lpf_t lpf, uint16_t mv, uint16_t dw)
         uint16_t m = cv->points[i].mv;
         uint16_t diff = (m > mv) ? (uint16_t)(m - mv) : (uint16_t)(mv - m);
         if ((uint32_t)diff * 100u <= (uint32_t)m * CALIB_SAME_POINT_PCT) {
-            cv->points[i].mv = mv;
-            cv->points[i].dw = dw;
-            return true;
+            /* Remove it and insert the new one below: replacing in place
+             * could move it past a neighbour, and a curve out of order is
+             * rejected as a whole on the next start-up (sane()). */
+            cv->n_points--;
+            for (uint8_t j = i; j < cv->n_points; j++) {
+                cv->points[j] = cv->points[j + 1u];
+            }
+            break;
         }
     }
     if (cv->n_points >= CALIB_MAX_POINTS) {

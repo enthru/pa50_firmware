@@ -21,7 +21,7 @@
 typedef enum {
     DS18B20_OK = 0,
     DS18B20_ERR_NO_PRESENCE,   /* sensor did not answer the reset */
-    DS18B20_ERR_CRC,           /* scratchpad read with a CRC error */
+    DS18B20_ERR_CRC,           /* bad scratchpad (CRC, stuck bus, power-on value) */
     DS18B20_PENDING            /* no result yet */
 } ds18b20_status_t;
 

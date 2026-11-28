@@ -9,7 +9,9 @@
  * is safe — they sit at the PA output, not in the bypass path.
  *
  * Transitions:
- *   RX         --request-->           MEASURE
+ *   RX         --request-->           MEASURE (automatic band)
+ *   RX         --request, manual band--> TX (LPF preset while idle) or
+ *                                     LPF_SETTLE (relay just switched)
  *   MEASURE    --no request-->        RX
  *   MEASURE    --3 windows in a row: same frequency (±1%), same band,
  *                 Vf ≥ RFS_MIN_VF_MV; LPF already set--> TX
@@ -18,7 +20,10 @@
  *   LPF_SETTLE --RFS_RELAY_SETTLE_MS, request present--> TX
  *   LPF_SETTLE --no request-->        RX
  *   TX         --no request-->        HANG (or straight to RX with hang = 0)
- *   HANG       --request-->           TX
+ *   HANG       --request-->           TX; over the first RFS_MEASURE_TIMEOUT_MS
+ *                                     the band is re-checked (AUTO only):
+ *                                     3 agreeing windows on another LPF -->
+ *                                     LPF_SETTLE (D4 = 0, relay switched)
  *   HANG       --hang expired-->      RX
  *   NO_BAND    --no request-->        RX
  *   any        --inhibit-->           INHIBIT (D4 = 0 immediately)
@@ -88,6 +93,7 @@ static band_t    s_candidate;        /* band of the previous window */
 static uint16_t  s_cand_khz;         /* frequency of the previous window */
 static uint8_t   s_agree;            /* how many windows in a row agreed */
 static uint16_t  s_last_vf_mv;       /* Vf at the last decision (log) */
+static bool      s_verify;           /* TX re-entered from HANG: band being re-checked */
 static volatile uint8_t s_req_edge;  /* INT0: a falling edge since the last service() */
 
 /* INT0 on the falling edge: a request may be shorter than a main loop pass. The
@@ -100,6 +106,7 @@ ISR(INT0_vect)
 static void enter(rfs_state_t st)
 {
     s_state = st;
+    s_verify = false;
     s_t0_ms = timebase_ms();
 }
 
@@ -140,29 +147,32 @@ static bool request_active(void)
     return pins_txreq_active() || edge;
 }
 
-static void start_measure(void)
+/** Restart the window sequence of the measurement. */
+static void meas_reset(void)
 {
     s_meas_tick0 = freq_tick();
     s_meas_next  = RFS_MEAS_FIRST_TICKS;
     s_candidate  = BAND_NONE;
     s_cand_khz   = 0;
     s_agree      = 0;
+}
+
+static void start_measure(void)
+{
+    meas_reset();
     enter(RFS_MEASURE);
 }
 
-/** Measuring: RFS_MEAS_CONFIRM windows in a row with matching frequency and
- *  band, with enough signal on the bridge. */
-static void service_measure(void)
+/** Take the next window if it is due. need_vf: require Vf ≥ RFS_MIN_VF_MV
+ *  (in bypass; in TX the bridge is after the LPF and a wrong filter shows
+ *  little Vf, so the check is off there).
+ *  @return the band confirmed by RFS_MEAS_CONFIRM windows in a row with
+ *          matching frequency and band, BAND_NONE otherwise. */
+static band_t meas_window(bool need_vf)
 {
     uint16_t elapsed_ticks = (uint16_t)(freq_tick() - s_meas_tick0);
     if (elapsed_ticks < s_meas_next) {
-        if (timebase_elapsed(s_t0_ms, RFS_MEASURE_TIMEOUT_MS)) {
-            /* For the log — what the counter measured, not the previous decision. */
-            uint32_t hz_now = freq_window_hz(RFS_MEAS_WINDOW_MS);
-            s_last_khz = (hz_now / 1000u > UINT16_MAX) ? UINT16_MAX : (uint16_t)(hz_now / 1000u);
-            enter(RFS_NO_BAND);
-        }
-        return;
+        return BAND_NONE;
     }
     s_meas_next = (uint16_t)(elapsed_ticks + RFS_MEAS_WINDOW_MS);
 
@@ -170,7 +180,7 @@ static void service_measure(void)
     uint16_t khz = (hz / 1000u > UINT16_MAX) ? UINT16_MAX : (uint16_t)(hz / 1000u);
     uint16_t vf = adc_pin_mv(PIN_ADC_VFWD_CH);
     /* Weak signal — do not trust the frequency (see RFS_MIN_VF_MV). */
-    band_t b = (vf >= RFS_MIN_VF_MV) ? band_from_khz(khz, s_band) : BAND_NONE;
+    band_t b = (!need_vf || vf >= RFS_MIN_VF_MV) ? band_from_khz(khz, s_band) : BAND_NONE;
 
     if (b != BAND_NONE && b == s_candidate && band_khz_agree(khz, s_cand_khz)) {
         s_agree++;
@@ -181,8 +191,14 @@ static void service_measure(void)
     s_cand_khz  = khz;
     s_last_khz  = khz;
     s_last_vf_mv = vf;
+    return (s_agree >= RFS_MEAS_CONFIRM) ? b : BAND_NONE;
+}
 
-    if (s_agree >= RFS_MEAS_CONFIRM) {
+/** Measuring in bypass, then keying TX on the confirmed band. */
+static void service_measure(void)
+{
+    band_t b = meas_window(true);
+    if (b != BAND_NONE) {
         if (b == s_band) {
             txen(true);
             enter(RFS_TX);
@@ -193,7 +209,30 @@ static void service_measure(void)
         return;
     }
     if (timebase_elapsed(s_t0_ms, RFS_MEASURE_TIMEOUT_MS)) {
+        /* For the log — what the counter measures now. */
+        uint32_t hz_now = freq_window_hz(RFS_MEAS_WINDOW_MS);
+        s_last_khz = (hz_now / 1000u > UINT16_MAX) ? UINT16_MAX : (uint16_t)(hz_now / 1000u);
         enter(RFS_NO_BAND);
+    }
+}
+
+/** TX re-entered from HANG without measuring: the transceiver may have
+ *  changed band during the hang time. A steady carrier on another LPF —
+ *  PA off, relay switched, keyed again after it settles. */
+static void service_verify(void)
+{
+    band_t b = meas_window(false);
+    if (b != BAND_NONE) {
+        s_verify = false;
+        if (band_lpf(b) != band_lpf(s_band)) {
+            txen(false);
+            select_band(b);
+            enter(RFS_LPF_SETTLE);
+        } else {
+            s_band = b;                /* same relay: name only */
+        }
+    } else if (timebase_elapsed(s_t0_ms, RFS_MEASURE_TIMEOUT_MS)) {
+        s_verify = false;              /* no steady carrier — nothing to judge */
     }
 }
 
@@ -206,9 +245,28 @@ void rf_switch_service(void)
         enter(RFS_INHIBIT);
     }
 
+    band_t manual = (band_t)config_get()->manual_band;
+
     switch (s_state) {
     case RFS_RX:
-        if (req) {
+        if (manual != BAND_NONE) {
+            /* Manual band: no frequency measurement. The LPF is preset while
+             * idle (D4 = 0), so a request keys TX at once. */
+            if (req) {
+                s_last_khz = 0;        /* not measured: don't log a stale value */
+                s_last_vf_mv = 0;
+            }
+            if (s_band != manual) {
+                select_band(manual);
+                /* Restart the timer: the relay contacts need RFS_RELAY_SETTLE_MS. */
+                enter(req ? RFS_LPF_SETTLE : RFS_RX);
+            } else if (req && timebase_elapsed(s_t0_ms, RFS_RELAY_SETTLE_MS)) {
+                txen(true);
+                enter(RFS_TX);
+            } else if (req) {
+                enter(RFS_LPF_SETTLE);
+            }
+        } else if (req) {
             start_measure();
         }
         break;
@@ -238,12 +296,18 @@ void rf_switch_service(void)
             } else {
                 enter(RFS_HANG);
             }
+        } else if (s_verify) {
+            service_verify();
         }
         break;
 
     case RFS_HANG:
         if (req) {
             enter(RFS_TX);
+            if (manual == BAND_NONE) {
+                meas_reset();
+                s_verify = true;
+            }
         } else if (timebase_elapsed(s_t0_ms, config_hang_ms())) {
             txen(false);
             enter(RFS_RX);
@@ -346,7 +410,7 @@ uint16_t rf_switch_last_vf_mv(void)
 
 bool rf_switch_can_block(void)
 {
-    return s_state != RFS_MEASURE && s_state != RFS_LPF_SETTLE;
+    return s_state != RFS_MEASURE && s_state != RFS_LPF_SETTLE && !s_verify;
 }
 
 bool rf_switch_idle(void)

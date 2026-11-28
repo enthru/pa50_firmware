@@ -19,15 +19,20 @@ Author: enthru.
 
 - Automatic RX/TX from the RF detector or PTT; TX hang time 0–3 s.
 - Low-pass filter selected automatically from the input frequency, 160–10 m;
-  outside the ham bands the amplifier stays in bypass.
+  outside the ham bands the amplifier stays in bypass. Or a band fixed in the
+  menu, without measuring the frequency (works with any drive level).
 - Forward/reflected power and SWR metering; point-by-point calibration, a
   separate curve for each of the 4 LPFs.
 - Protections: SWR (limit 1.5 / 2 / 2.5), power (50 / 60 W), overheating,
   temperature sensor failure, supply outside 11.0–15.5 V, input frequency not
-  matching the selected LPF. Warning when power reaches ≥ 90 % of the limit.
+  matching the selected LPF, TX timeout (stuck PTT). Warnings when power
+  reaches ≥ 90 % of the limit and when the heatsink reaches 60 °C.
+- Fault log: the last 8 trips with power, SWR, frequency and temperature,
+  kept in EEPROM.
 - Fan controlled by temperature and after each transmission.
 - SSD1306 128×64 display: main screen modelled on the factory one, menu in
-  English and Russian, single FN button.
+  English and Russian, single FN button, power/SWR bars while transmitting,
+  a falling-snow screensaver when idle (against OLED burn-in).
 - Power meter mode: amplifier permanently in bypass, the bridge measures the
   transceiver's power and SWR.
 - Bias adjust mode: the PA stage is keyed with no drive for up to 60 s.
@@ -114,15 +119,21 @@ RF IN ─┬─ RF detector Q11 ────────────────
 └────────┴─────────┴──────┘
 ```
 
+While a carrier is present, the FRQ line is replaced by two bars: power
+(full scale = power limit) and SWR (1.0–3.0, with a tick at the SWR limit).
 While power is near the limit (≥ 90 %) the PWR line blinks and a short
-beep sounds. If the power curve of the current LPF is not calibrated, power
+beep sounds; at ≥ 60 °C the T cell blinks and a beep sounds every 2 s.
+`MAN` in the bottom-right cell means a manually fixed band.
+After the screensaver delay (menu, default 5 min) with no transmission,
+carrier, fault or button press, the main screen is replaced by falling snow;
+the first press only wakes it up, any TX or fault ends it at once. If the power curve of the current LPF is not calibrated, power
 shows `---` and SWR/power protection is inactive on that filter.
 
 ### FN button
 
 | Where | Click | Hold (~0.8 s) | Double click |
 |---|---|---|---|
-| Main screen | clear a fault; without a fault — power meter mode on/off | menu | — |
+| Main screen | clear a fault; without a fault — power meter mode on/off | menu | next band (only with a fixed band, 160 → … → 10 → 160) |
 | Menu list | next item | open item | exit |
 | Editing a value | next value | save | cancel |
 
@@ -134,14 +145,17 @@ without presses the menu closes without saving.
 
 | Item | Values |
 |---|---|
-| Band mode | AUTO (ICOM / X-GU not implemented yet) |
+| Band | AUTO (by frequency) or a fixed band 160…10 m; with a fixed band a double click on the main screen steps to the next band |
 | TX hang | Off, 100, 200, 300, 500, 750 ms, 1, 1.5, 2, 3 s |
 | Peak hold | Off, 1, 2, 3 s, until TX (until the next carrier starts) |
 | Power limit | 50 / 60 W |
 | SWR limit | 1.5 / 2.0 / 2.5 |
+| TX timeout | Off, 1, 2, 3, 5, 10 min |
 | Brightness | 1–4 |
+| Screensaver | Off, 1, 3, 5, 10 min |
 | Sound | All / Alerts (alarms only) / Off |
 | Bias adjust | quiescent current: confirm by holding, then TX with no drive ≤ 60 s |
+| Fault log | last trips (hold — clear) |
 | Info | version, temperature, supply, frequency, detector voltages, errors |
 | Language | English / Русский |
 | Factory reset | default settings (calibration is kept) |
@@ -157,10 +171,13 @@ without presses the menu closes without saving.
 | Temperature sensor | no reply for 3 s | button |
 | Supply | outside 11.0–15.5 V for more than 200 ms | button |
 | LPF / frequency | two consecutive 100 ms windows show another band | button |
+| TX timeout | PA keyed continuously (TX + hang) longer than the menu setting | button |
 
 On a trip the amplifier goes to bypass immediately, the screen shows ERR and
 the cause, and the buzzer sounds. Protections are off in power meter mode
-(the amplifier is in bypass anyway). Fan: on ≥ 40 °C, off ≤ 35 °C, and for
+(the amplifier is in bypass anyway). Every trip is recorded in the fault log
+(menu → Fault log, UART `log`): cause, forward power, SWR, frequency and
+heatsink temperature at that moment. Fan: on ≥ 40 °C, off ≤ 35 °C, and for
 30 s after every transmission.
 
 ### Sound
@@ -168,7 +185,7 @@ the cause, and the buzzer sounds. Protections are off in power meter mode
 | Mode | What sounds |
 |---|---|
 | All | start-up tune, button hold tick, alarms |
-| Alerts | protection trips, power near the limit |
+| Alerts | protection trips, power near the limit, heatsink ≥ 60 °C |
 | Off | nothing |
 
 ### Bias adjust
@@ -187,7 +204,7 @@ Connector J1, 38400 8N1. Opening the port with DTR asserted resets the MCU
 | Command | Action |
 |---|---|
 | `help` / `ver` | command list / version |
-| `status` (`s`) | state, frequency, power, SWR, supply, temperature |
+| `status` (`s`) | one telemetry line (`TM …`) plus `get` |
 | `get` | all settings as one `key=value` line |
 | `set <key> <value>` | change a setting (saved to EEPROM immediately) |
 | `defaults` | default settings (calibration untouched) |
@@ -195,7 +212,7 @@ Connector J1, 38400 8N1. Opening the port with DTR asserted resets the MCU
 | `meter` / `meter on` / `meter off` | power meter mode: toggle / on / off |
 | `reset` | clear a fault |
 | `bias` | bias adjust (any input exits) |
-| `hang` | next TX hang time |
+| `log` / `log clear` | fault log, newest first / clear it |
 | `cal …` | calibration, see below |
 
 Settings and EEPROM writes are accepted only when idle (RX, no TX request).
@@ -207,7 +224,9 @@ protection trips.
 
 | Key | Values | Default |
 |---|---|---|
-| `band_mode` | `auto` | `auto` |
+| `band` | `auto`, or `160 80 60 40 30 20 17 15 12 10` (fixed band) | `auto` |
+| `tx_timeout` | `0 1 2 3 5 10` (minutes, 0 = off) | `5` |
+| `saver` | `0 1 3 5 10` (minutes, 0 = off) | `5` |
 | `hang` | `0 100 200 300 500 750 1000 1500 2000 3000` | `300` |
 | `peak` | `off 1 2 3 tx` | `off` |
 | `pwr_limit` | `50 60` | `60` |
@@ -235,7 +254,7 @@ TM ms=123456 st=TX mode=AMP band=20m khz=14074 p=29.3 pr=0.4 swr=1.12 vf=1612 vr
 | `v` | supply, V |
 | `t` | heatsink temperature, °C (`--` — no sensor) |
 | `fan` | fan 0/1 |
-| `err` | hex: `01` overheat, `02` sensor, `04` supply low, `08` supply high, `10` SWR, `20` power, `40` LPF/frequency |
+| `err` | hex: `01` overheat, `02` sensor, `04` supply low, `08` supply high, `10` SWR, `20` power, `40` LPF/frequency, `80` TX timeout |
 
 A line is sent only if it fits into the UART buffer as a whole, so
 telemetry never delays the amplifier.
@@ -310,14 +329,16 @@ not responding" — just retry.
 
 ## Limitations
 
-- **Minimum drive on 10 m is ~0.4 W.** Below that the frequency counter
-  fails (from ~85 mV at the detector), and without a frequency the firmware
-  does not key the amplifier. Only a hardware change to the counter input
-  can lower it.
+- **Minimum drive on 10 m is ~0.4 W in AUTO.** Below that the frequency
+  counter fails (from ~85 mV at the detector), and without a frequency the
+  firmware does not key the amplifier. With a fixed band (menu → Band) any
+  drive works — but then it is up to you to switch the band together with the
+  transceiver; the LPF/frequency protection catches a mismatch only when the
+  drive is strong enough to count the frequency.
 - **160 m goes through the 80 m filter** — the 2nd harmonic is not suppressed.
 - **Band mode ICOM / X-GU** is not implemented: Band input voltages have not
   been measured.
-- Flash is ~95 % full.
+- Flash is ~96 % full.
 
 ## Source layout
 
@@ -330,6 +351,7 @@ not responding" — just retry.
 | `src/meter.c`, `src/calib.c` | power, SWR, calibration (host tests) |
 | `src/protect.c` | protections and fan; all thresholds in one place |
 | `src/config.c` | settings in EEPROM with CRC |
+| `src/faultlog.c` | fault log in EEPROM |
 | `src/cli.c` | UART commands and telemetry |
 | `src/ui.c`, `src/ui_view.c` | button, menu, screens, EN/RU texts |
 | `src/oled.c`, `src/gfx.c`, `src/font.c` | SSD1306, page-wise drawing, 5×8 font with Cyrillic |

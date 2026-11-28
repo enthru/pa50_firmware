@@ -47,6 +47,8 @@
 
 /* 12-bit result: 1 LSB = 1/16 °C. To tenths: t * 10 / 16. */
 #define DS_LSB_PER_DEG         16
+/* Temperature register after power-up: +85.0 °C. */
+#define DS_POWER_ON_RAW        0x0550
 
 typedef enum { DS_ST_IDLE, DS_ST_CONVERTING } ds_state_t;
 
@@ -156,6 +158,13 @@ static void ds_read_result(void)
         return;
     }
     int16_t raw = (int16_t)(((uint16_t)sp[1] << 8) | sp[0]);
+    /* 85.0 °C is the power-on value of the register: the sensor was reset
+     * (e.g. by RF pickup) after Convert T and has not measured. A real
+     * 85 °C is not lost — the heatsink trips at 70 °C on the way up. */
+    if (raw == DS_POWER_ON_RAW) {
+        s_status = DS18B20_ERR_CRC;
+        return;
+    }
     s_t_x10  = (int16_t)(((int32_t)raw * 10) / DS_LSB_PER_DEG);
     s_status = DS18B20_OK;
 }

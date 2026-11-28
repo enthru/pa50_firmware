@@ -40,6 +40,20 @@ typedef enum { LANG_EN = 0, LANG_RU, LANG_COUNT } lang_t;
 #define CONFIG_SWR_LIMITS_X100   { 150u, 200u, 250u }
 #define CONFIG_SWR_LIMIT_COUNT   3u
 
+/** TX timeout steps, minutes (0 = off): continuous PA on-time (TX + HANG)
+ *  longer than this trips PROT_TX_TIMEOUT — protection against a stuck PTT
+ *  or a forgotten carrier. */
+#define CONFIG_TXTO_STEPS_MIN    { 0u, 1u, 2u, 3u, 5u, 10u }
+#define CONFIG_TXTO_COUNT        6u
+#define CONFIG_TXTO_DEFAULT_IDX  4u     /* 5 min */
+
+/** Screensaver delay steps, minutes (0 = off): after this long without TX,
+ *  carrier, faults or presses the main screen is replaced by falling snow
+ *  (a static OLED image burns in over months). */
+#define CONFIG_SAVER_STEPS_MIN   { 0u, 1u, 3u, 5u, 10u }
+#define CONFIG_SAVER_COUNT       5u
+#define CONFIG_SAVER_DEFAULT_IDX 3u     /* 5 min */
+
 /** Sound: off / alerts only (protection, near the limit) / all
  *  (also the button hold tick). */
 typedef enum { SOUND_OFF = 0, SOUND_ALERTS, SOUND_ALL, SOUND_COUNT } sound_mode_t;
@@ -54,6 +68,11 @@ typedef struct {
     uint8_t last_band;    /* band_t: filter selected after power-up */
     uint8_t pwr_limit;    /* index into CONFIG_PWR_LIMITS_W */
     uint8_t swr_limit;    /* index into CONFIG_SWR_LIMITS_X100 */
+    uint8_t manual_band;  /* band_t: BAND_NONE = automatic by frequency,
+                             otherwise the LPF of this band is used without
+                             measuring the frequency */
+    uint8_t txto_idx;     /* index into CONFIG_TXTO_STEPS_MIN */
+    uint8_t saver_idx;    /* index into CONFIG_SAVER_STEPS_MIN */
 } config_t;
 
 /** Load settings from EEPROM (or the defaults). Call once at start-up,
@@ -76,6 +95,12 @@ uint32_t config_power_limit_mw(void);
 
 /** SWR protection limit for the current setting, ×100. */
 uint16_t config_swr_limit_x100(void);
+
+/** Screensaver delay for the current setting, ms (0 = off). */
+uint32_t config_saver_ms(void);
+
+/** TX timeout for the current setting, ms (0 = off). */
+uint32_t config_tx_timeout_ms(void);
 
 /** Default values (for "Factory reset"). */
 void config_defaults(config_t *cfg);

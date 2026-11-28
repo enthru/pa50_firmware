@@ -25,6 +25,20 @@
 #define PROT_SWR          0x10u
 #define PROT_OVERPOWER    0x20u
 #define PROT_BAND         0x40u   /* input frequency does not match the selected LPF */
+#define PROT_TX_TIMEOUT   0x80u   /* PA on continuously longer than the menu TX timeout */
+
+/** Temperature warning (no trip): from this heatsink temperature, 0.1 °C,
+ *  the display blinks T and the buzzer beeps; it clears 2 °C lower. */
+#define PROT_TEMP_WARN_X10    600
+#define PROT_TEMP_WARN_HYST   20
+
+/** Values at the moment of the last trip (for the fault log). */
+typedef struct {
+    uint16_t p_dw;       /* forward power, 0.1 W (fast value) */
+    uint16_t swr_x100;   /* SWR (fast value) */
+    uint16_t khz;        /* input frequency, long window, 0 — none */
+    int16_t  t_x10;      /* heatsink temperature, 0.1 °C */
+} prot_snapshot_t;
 
 void protect_init(void);
 
@@ -48,6 +62,9 @@ uint8_t protect_errors(void);
 
 /** Last supply voltage, mV (using the divider calibration). */
 uint16_t protect_supply_mv(void);
+
+/** Values captured at the last trip. */
+const prot_snapshot_t *protect_snapshot(void);
 
 /** Last temperature, 0.1 °C; false if the sensor does not answer. */
 bool protect_temp_x10(int16_t *t_x10);

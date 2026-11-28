@@ -42,12 +42,19 @@ void uart_init(void)
     UCSR0B = _BV(RXEN0) | _BV(TXEN0) | _BV(RXCIE0);
 }
 
+/* Default: nothing to do (diagnostic builds). */
+__attribute__((weak)) void uart_wait_hook(void)
+{
+}
+
 void uart_putc(char c)
 {
     uint8_t next = (uint8_t)((s_tx_head + 1u) & UART_TX_MASK);
     while (next == s_tx_tail) {
         /* Buffer full: wait for the ISR. Interrupts are enabled here (called
-         * only from main), so the wait is bounded. */
+         * only from main), so the wait is bounded; meanwhile the hook keeps
+         * the safety-critical work going. */
+        uart_wait_hook();
     }
     s_tx_buf[s_tx_head] = (uint8_t)c;
     s_tx_head = next;

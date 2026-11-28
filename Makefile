@@ -61,7 +61,7 @@ BACKUPDIR := backup
 COMMON_SRC := timebase.c buzzer.c freq.c uart.c adc.c i2c.c ds18b20.c startup.c
 ifeq ($(APP),main)
 APP_SRC := main.c band.c config.c rf_switch.c protect.c calib.c meter.c cli.c \
-           oled.c gfx.c font.c ui_view.c ui.c
+           oled.c gfx.c font.c ui_view.c ui.c faultlog.c
 else ifeq ($(APP),hwtest)
 APP_SRC := hwtest_main.c
 else ifeq ($(APP),oledprobe)
@@ -85,12 +85,15 @@ CC      := avr-gcc
 OBJCOPY := avr-objcopy
 SIZE    := avr-size
 
-CFLAGS  := -mmcu=$(MCU) -DF_CPU=$(F_CPU) -std=c11 -Os -I$(BUILDDIR) \
+# Size options (also passed to the LTO link, where code generation happens).
+OPT_FLAGS ?= -mcall-prologues -mrelax -fno-inline-small-functions \
+             -fshort-enums -fno-split-wide-types -fno-move-loop-invariants
+CFLAGS  := -mmcu=$(MCU) -DF_CPU=$(F_CPU) -std=c11 -Os $(OPT_FLAGS) -I$(BUILDDIR) \
            -Wall -Wextra -Werror -Wshadow -Wstrict-prototypes \
            -Wmissing-prototypes -Wundef -Wdouble-promotion \
            -ffunction-sections -fdata-sections -flto \
            -MMD -MP
-LDFLAGS := -mmcu=$(MCU) -Os -flto -Wl,--gc-sections -Wl,-Map=$(BUILDDIR)/pa50_$(APP).map
+LDFLAGS := -mmcu=$(MCU) -Os $(OPT_FLAGS) -flto -Wl,--gc-sections -Wl,-Map=$(BUILDDIR)/pa50_$(APP).map
 
 .PHONY: all size flash fuses backup clean test preview font
 

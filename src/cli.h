@@ -6,12 +6,12 @@
  *
  * Commands:
  *   help, ver            command list, firmware version
- *   status (s)           state, power, SWR, supply, temperature
+ *   status (s)           one telemetry line plus get
  *   get                  all settings (as in the menu) as key=value
  *   set <key> <value>    change a setting and write it to EEPROM (when idle)
  *   defaults             default settings (calibration untouched)
  *   tele on|off|<ms>     periodic "TM ..." line (100..10000 ms)
- *   hang                 next TX hang time
+ *   log [clear]          fault log, newest first (clear — delete it)
  *   meter [on|off]       power meter mode (no argument — toggle)
  *   reset                clear tripped protections
  *   bias                 bias adjust: TX without RF, ≤ 60 s, any input exits

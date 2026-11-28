@@ -73,6 +73,19 @@ static void test_replace_close_point(void)
     CHECK(calib_get()->curve[LPF_80M - 1].points[0].dw == 110);
 }
 
+static void test_replace_keeps_order(void)
+{
+    calib_defaults();
+    CHECK(calib_add_point(LPF_80M, 100, 50));
+    CHECK(calib_add_point(LPF_80M, 103, 60));
+    CHECK(calib_add_point(LPF_80M, 102, 55));        /* replaces 100 */
+    CHECK(calib_add_point(LPF_80M, 104, 65));        /* close to 102 and 103 */
+    const calib_curve_t *cv = &calib_get()->curve[LPF_80M - 1];
+    for (uint8_t i = 1; i < cv->n_points; i++) {
+        CHECK(cv->points[i].mv > cv->points[i - 1].mv);
+    }
+}
+
 static void test_rejects(void)
 {
     calib_defaults();
@@ -115,6 +128,7 @@ int main(void)
     test_single_point_is_proportional();
     test_interpolation_and_order();
     test_replace_close_point();
+    test_replace_keeps_order();
     test_rejects();
     test_eeprom_roundtrip();
     if (s_fail == 0) printf("test_calib: OK\n");

@@ -6,7 +6,7 @@
  *
  * Button ("click steps, hold selects"):
  *   main screen: click — clear a fault, without a fault — meter mode on/off;
- *                hold — menu;
+ *                hold — menu; double click — next band (manual band only);
  *   menu list:   click — next item; hold — open;
  *                double click — exit;
  *   value:       click — next value; hold — save;

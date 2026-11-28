@@ -21,7 +21,7 @@
  * without overwriting its data. Calibration (calib.c) starts at 0x340. */
 #define CONFIG_EE_ADDR   0x300u
 #define CONFIG_MAGIC     0x5041u   /* 'PA' */
-#define CONFIG_VERSION   3u   /* 3: power/SWR limits, three sound modes */
+#define CONFIG_VERSION   4u   /* 4: manual band, TX timeout */
 
 #define CONFIG_BRIGHTNESS_DEFAULT 2u
 
@@ -38,6 +38,9 @@ _Static_assert(sizeof HANG_STEPS_MS / sizeof HANG_STEPS_MS[0] == CONFIG_HANG_STE
 
 static const uint8_t  PWR_LIMITS_W[CONFIG_PWR_LIMIT_COUNT]   = CONFIG_PWR_LIMITS_W;
 static const uint16_t SWR_LIMITS_X100[CONFIG_SWR_LIMIT_COUNT] = CONFIG_SWR_LIMITS_X100;
+
+static const uint8_t  TXTO_MIN[CONFIG_TXTO_COUNT] = CONFIG_TXTO_STEPS_MIN;
+static const uint8_t  SAVER_MIN[CONFIG_SAVER_COUNT] = CONFIG_SAVER_STEPS_MIN;
 
 static config_t s_cfg;
 
@@ -62,6 +65,9 @@ void config_defaults(config_t *cfg)
     cfg->last_band  = BAND_NONE;
     cfg->pwr_limit  = CONFIG_PWR_LIMIT_COUNT - 1u;   /* 60 W */
     cfg->swr_limit  = CONFIG_SWR_LIMIT_COUNT - 1u;   /* 2.5 */
+    cfg->manual_band = BAND_NONE;
+    cfg->txto_idx   = CONFIG_TXTO_DEFAULT_IDX;
+    cfg->saver_idx  = CONFIG_SAVER_DEFAULT_IDX;
 }
 
 /** Replace out-of-range values with the defaults. */
@@ -76,6 +82,9 @@ static void sanitize(config_t *cfg)
     if (cfg->sound >= SOUND_COUNT)                  cfg->sound      = def.sound;
     if (cfg->pwr_limit >= CONFIG_PWR_LIMIT_COUNT)   cfg->pwr_limit  = def.pwr_limit;
     if (cfg->swr_limit >= CONFIG_SWR_LIMIT_COUNT)   cfg->swr_limit  = def.swr_limit;
+    if (cfg->manual_band >= BAND_COUNT)             cfg->manual_band = def.manual_band;
+    if (cfg->txto_idx >= CONFIG_TXTO_COUNT)         cfg->txto_idx   = def.txto_idx;
+    if (cfg->saver_idx >= CONFIG_SAVER_COUNT)       cfg->saver_idx  = def.saver_idx;
     if (cfg->lang >= LANG_COUNT)                    cfg->lang       = def.lang;
     if (cfg->last_band >= BAND_COUNT)               cfg->last_band  = def.last_band;
 }
@@ -124,4 +133,14 @@ uint32_t config_power_limit_mw(void)
 uint16_t config_swr_limit_x100(void)
 {
     return SWR_LIMITS_X100[s_cfg.swr_limit];
+}
+
+uint32_t config_tx_timeout_ms(void)
+{
+    return (uint32_t)TXTO_MIN[s_cfg.txto_idx] * 60000UL;
+}
+
+uint32_t config_saver_ms(void)
+{
+    return (uint32_t)SAVER_MIN[s_cfg.saver_idx] * 60000UL;
 }

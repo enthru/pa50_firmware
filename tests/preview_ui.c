@@ -69,6 +69,25 @@ int main(void)
         base(&m, l); m.pwr_mw = 55200; m.pwr_warn = true; m.blink = true; m.tx = true;
                      render(&m, OUT("main_warn"));
         base(&m, l); m.view = UIV_MENU; m.menu_sel = 4; m.menu_top = 1; render(&m, OUT("menu_limits"));
+        base(&m, l); m.bars = true; m.tx = true; m.pwr_limit_w = 60; m.swr_limit_x100 = 250;
+                     m.pwr_mw = 41200; m.swr_x100 = 145; m.temp_warn = true; m.blink = true;
+                     m.manual = true; m.band = BAND_10M; render(&m, OUT("main_bars"));
+        base(&m, l); m.view = UIV_LOG; m.log_n = 3;
+                     m.log[0].cause = PROT_SWR; m.log[0].v.p_dw = 523; m.log[0].v.swr_x100 = 281;
+                     m.log[0].v.khz = 14074; m.log[0].v.t_x10 = 345;
+                     m.log[1].cause = PROT_OVERTEMP; m.log[1].v.t_x10 = 702;
+                     m.log[2].cause = PROT_TX_TIMEOUT; m.log[2].v.p_dw = 98; m.log[2].v.swr_x100 = 112;
+                     m.log[2].v.khz = 7074; m.log[2].v.t_x10 = 512;
+                     render(&m, OUT("log"));
+        base(&m, l); m.view = UIV_LOG; render(&m, OUT("log_empty"));
+        base(&m, l); m.view = UIV_MENU; m.menu_sel = 0; m.cfg.manual_band = BAND_10M; render(&m, OUT("menu_band"));
+        base(&m, l); m.view = UIV_MENU; m.menu_sel = 9; m.menu_top = 5; render(&m, OUT("menu_log"));
+        base(&m, l); m.view = UIV_SAVER;
+                     for (uint8_t i = 0; i < UI_FLAKES; i++) {
+                         m.flake_x[i] = (uint8_t)((i * 37u + 11u) & 127u);
+                         m.flake_y[i] = (uint8_t)((i * 23u + 5u) % 64u);
+                     }
+                     render(&m, OUT("saver"));
         base(&m, l); m.hold_px = 70; m.pwr_valid = false; render(&m, OUT("main_hold"));
         base(&m, l); m.view = UIV_MENU; m.menu_sel = 2; render(&m, OUT("menu"));
         base(&m, l); m.view = UIV_MENU; m.menu_sel = 8; m.menu_top = 5; render(&m, OUT("menu_scroll"));

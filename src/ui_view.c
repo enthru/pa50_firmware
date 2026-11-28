@@ -35,7 +35,15 @@
     X(T_HINT_START,  "hold:start click:back", "держ:старт клик:назад") \
     X(T_HINT_RESET,  "hold:reset click:back", "держ:сброс клик:назад") \
     X(T_HINT_STOP,   "click: stop",           "клик: стоп") \
-    X(T_IT_BAND,     "Band mode",             "Диапазон") \
+    X(T_IT_BAND,     "Band",                  "Диапазон") \
+    X(T_IT_TXTO,     "TX timeout",            "Таймаут TX") \
+    X(T_IT_SAVER,    "Screensaver",           "Заставка") \
+    X(T_IT_LOG,      "Fault log",             "Журнал аварий") \
+    X(T_MIN,         " min",                  " мин") \
+    X(T_E_TOT,       "TX TIMEOUT",            "ДОЛГАЯ ПЕРЕДАЧА") \
+    X(T_LOG_TITLE,   "FAULT LOG",             "ЖУРНАЛ АВАРИЙ") \
+    X(T_LOG_EMPTY,   "No faults",             "Аварий нет") \
+    X(T_MAN,         "MAN",                   "РУЧН") \
     X(T_IT_HANG,     "TX hang",               "Удерж. TX") \
     X(T_IT_PEAK,     "Peak hold",             "Пик мощн.") \
     X(T_IT_PWRLIM,   "Power limit",           "Порог мощн.") \
@@ -253,6 +261,7 @@ static void draw_line(uint8_t r, const char *s)
 
 static txt_t error_text(uint8_t e)
 {
+    if (e & PROT_TX_TIMEOUT)  return T_E_TOT;
     if (e & PROT_SWR)         return T_E_SWR;
     if (e & PROT_OVERPOWER)   return T_E_POWER;
     if (e & PROT_OVERTEMP)    return T_E_TEMP;
@@ -291,6 +300,18 @@ static void draw_main(const ui_model_t *m)
     if (m->errors) {
         text_center_P(1, 95, 39, txt(error_text(m->errors)), 1);
         gfx_invert(1, 37, 95, 47);
+    } else if (m->bars) {
+        /* Power: 0..limit; SWR: 1.0..3.0 with a tick at the limit. */
+        gfx_rect(3, 36, 92, 41);
+        uint32_t pw = m->pwr_mw / 10u * 88u / ((uint32_t)m->pwr_limit_w * 100u);
+        if (pw > 88u) pw = 88u;
+        if (pw) gfx_fill(4, 37, (int16_t)(3 + pw), 40);
+        gfx_rect(3, 44, 92, 49);
+        uint16_t s = m->swr_valid ? m->swr_x100 : 100u;
+        uint16_t sw = (s <= 100u) ? 0u : (s >= 300u) ? 88u : (uint16_t)((s - 100u) * 88u / 200u);
+        if (sw) gfx_fill(4, 45, (int16_t)(3 + sw), 48);
+        int16_t tx = (int16_t)(4 + (m->swr_limit_x100 - 100u) * 88u / 200u);
+        gfx_vline(tx, 43, 50);
     } else {
         char *p = put_P(b, PSTR("FRQ:"));
         if (m->freq_hz) {
@@ -323,14 +344,17 @@ static void draw_main(const ui_model_t *m)
     p = put_P(b, PSTR("T:"));
     fmt_temp(p, m);
     text_center(48, 95, 54, b, 1);
-    text_center_P(97, 126, 54, band_mode_P(m->band_mode), 1);
+    if (m->temp_warn && m->blink) {
+        gfx_invert(48, 52, 95, 62);        /* heatsink close to the trip */
+    }
+    text_center_P(97, 126, 54, m->manual ? txt(T_MAN) : band_mode_P(m->band_mode), 1);
 }
 
 /* ---- Menu ----------------------------------------------------------------------- */
 
 static const uint8_t ITEM_TEXT[UIM_COUNT] PROGMEM = {
-    T_IT_BAND, T_IT_HANG, T_IT_PEAK, T_IT_PWRLIM, T_IT_SWRLIM, T_IT_BRIGHT, T_IT_SOUND,
-    T_IT_BIAS, T_IT_INFO, T_IT_LANG, T_IT_RESET, T_IT_EXIT
+    T_IT_BAND, T_IT_HANG, T_IT_PEAK, T_IT_PWRLIM, T_IT_SWRLIM, T_IT_TXTO, T_IT_BRIGHT, T_IT_SAVER,
+    T_IT_SOUND, T_IT_BIAS, T_IT_LOG, T_IT_INFO, T_IT_LANG, T_IT_RESET, T_IT_EXIT
 };
 
 /** Value of an item into b; an empty string — the item has no value. */
@@ -343,7 +367,20 @@ static void item_value(char *b, const ui_model_t *m, uint8_t item)
     const config_t *c = &m->cfg;
     b[0] = '\0';
     switch (item) {
-    case UIM_BAND_MODE:  strcpy_P(b, band_mode_P(c->band_mode)); break;
+    case UIM_BAND:
+        if (c->manual_band == BAND_NONE) strcpy_P(b, PSTR("AUTO"));
+        else                             strcpy(b, band_name((band_t)c->manual_band));
+        break;
+    case UIM_TXTO:
+    case UIM_SAVER: {
+        static const uint8_t TXTO[CONFIG_TXTO_COUNT] PROGMEM = CONFIG_TXTO_STEPS_MIN;
+        static const uint8_t SAVER[CONFIG_SAVER_COUNT] PROGMEM = CONFIG_SAVER_STEPS_MIN;
+        uint8_t mn = (item == UIM_TXTO) ? pgm_read_byte(&TXTO[c->txto_idx])
+                                        : pgm_read_byte(&SAVER[c->saver_idx]);
+        if (mn == 0u) put_P(b, txt(T_OFF));
+        else          put_P(put_u(b, mn), txt(T_MIN));
+        break;
+    }
     case UIM_HANG:       fmt_hang(b, pgm_read_word(&HANG[c->hang_idx]), true); break;
     case UIM_PEAK:
         if (c->peak_idx == 0u)      put_P(b, txt(T_OFF));
@@ -356,6 +393,7 @@ static void item_value(char *b, const ui_model_t *m, uint8_t item)
     case UIM_SOUND:      put_P(b, txt((txt_t)pgm_read_byte(&SND[c->sound < SOUND_COUNT ? c->sound : 0u]))); break;
     case UIM_LANG:       strcpy_P(b, c->lang == LANG_RU ? PSTR("Русский") : PSTR("English")); break;
     case UIM_BIAS:
+    case UIM_LOG:
     case UIM_INFO:
     case UIM_RESET:      strcpy_P(b, PSTR(">")); break;
     default:             break;
@@ -454,6 +492,53 @@ static void draw_info(const ui_model_t *m)
     draw_hint(T_HINT_BACK);
 }
 
+/** Fault log line: "SWR 52W 2.8 14.07 34°". */
+static void draw_log(const ui_model_t *m)
+{
+    static const char CODES[] PROGMEM = "TMPSNSVLOVHISWRPWRLPFTOT";
+    char b[24];
+    draw_title(T_LOG_TITLE);
+    if (m->log_n == 0u) {
+        draw_line_P(0, txt(T_LOG_EMPTY));
+    }
+    for (uint8_t r = 0; r < m->log_n; r++) {
+        const faultlog_entry_t *e = &m->log[r];
+        uint8_t bit = 0;
+        while (bit < 7u && !(e->cause & (1u << bit))) bit++;
+        char *p = b;
+        for (uint8_t i = 0; i < 3u; i++) *p++ = (char)pgm_read_byte(&CODES[bit * 3u + i]);
+        *p++ = ' ';
+        p = put_u(p, (e->v.p_dw + 5u) / 10u);
+        p = put_P(p, PSTR("W "));
+        /* SWR means nothing below ~2 W (same rule as the SWR protection). */
+        p = (e->v.swr_x100 >= METER_SWR_MAX_X100 || e->v.p_dw < 20u) ? put_P(p, PSTR("--"))
+                                                  : put_fixed(p, e->v.swr_x100 / 10u, 1);
+        *p++ = ' ';
+        p = e->v.khz ? put_fixed(p, e->v.khz / 10u, 2) : put_P(p, PSTR("--"));
+        *p++ = ' ';
+        int16_t t = e->v.t_x10 / 10;
+        if (t < 0) { *p++ = '-'; t = (int16_t)-t; }
+        p = put_u(p, (uint16_t)t);
+        strcpy_P(p, PSTR("\xC2\xB0"));
+        draw_line(r, b);
+    }
+    draw_hint(T_HINT_RESET);
+}
+
+/** Falling snow: odd flakes are single dots, even ones a small "+". */
+static void draw_saver(const ui_model_t *m)
+{
+    for (uint8_t i = 0; i < UI_FLAKES; i++) {
+        int16_t x = m->flake_x[i], y = m->flake_y[i];
+        if (i & 1u) {
+            gfx_fill(x, y, x, y);
+        } else {
+            gfx_hline((int16_t)(x - 1), (int16_t)(x + 1), y);
+            gfx_vline(x, (int16_t)(y - 1), (int16_t)(y + 1));
+        }
+    }
+}
+
 static void draw_reset_ask(void)
 {
     draw_title(T_RESET_TITLE);
@@ -491,6 +576,8 @@ void ui_view_draw_page(const ui_model_t *m, uint8_t page, uint8_t *buf)
     case UIV_BIAS:      draw_bias(m);      break;
     case UIV_INFO:      draw_info(m);      break;
     case UIV_RESET_ASK: draw_reset_ask();  break;
+    case UIV_LOG:       draw_log(m);       break;
+    case UIV_SAVER:     draw_saver(m);     break;
     case UIV_MAIN:
     default:            draw_main(m);      break;
     }

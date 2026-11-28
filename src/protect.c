@@ -49,9 +49,13 @@
  *  RF_BAND_MISMATCH_WINDOWS consecutive long windows gave THE SAME foreign
  *  band: a real filter selection error gives a steady frequency, while
  *  counting that fails on weak drive gives a random one (a false trip on a
- *  single window was seen on the board). Windows outside the table (BAND_NONE) are skipped. */
+ *  single window was seen on the board). Windows outside the table (BAND_NONE)
+ *  and windows not filled by a steady carrier are skipped. */
 #define RF_BAND_CHECK_AFTER_MS    150u
 #define RF_BAND_MISMATCH_WINDOWS  2u
+/** Short window the long one is compared with (see check_band), ms:
+ *  4 kHz resolution, within the BAND_EDGE_TOL_KHZ agreement floor. */
+#define RF_BAND_SHORT_MS          4u
 #define RF_POWER_DEBOUNCE_MS   100u
 
 /* ---- Fan ------------------------------------------------------------------ */
@@ -77,6 +81,7 @@ static uint8_t  s_mismatch_count;
 static uint8_t  s_freq_seq;          /* last processed long window */
 static uint32_t s_amp_on_t0;
 static bool     s_amp_was_on;
+static prot_snapshot_t s_snap;
 
 void protect_init(void)
 {
@@ -91,6 +96,13 @@ static void trip(uint8_t err)
         return;
     }
     if ((s_errors & err) == 0u) {
+        uint32_t hz;
+        (void)freq_read(&hz);
+        uint32_t dw = (meter_fwd_mw_fast() + 50u) / 100u;
+        s_snap.p_dw = (dw > UINT16_MAX) ? UINT16_MAX : (uint16_t)dw;
+        s_snap.swr_x100 = meter_swr_x100_fast();
+        s_snap.khz = (hz / 1000u > UINT16_MAX) ? 0u : (uint16_t)(hz / 1000u);
+        s_snap.t_x10 = s_t_x10;
         s_errors |= err;
         rf_switch_inhibit_set(RFS_INHIBIT_PROTECT);
     }
@@ -169,8 +181,17 @@ static void check_band(rfs_state_t st)
         return;                       /* one decision per long window */
     }
     uint32_t khz = hz / 1000u;
-    band_t b = band_from_khz((khz > UINT16_MAX) ? UINT16_MAX : (uint16_t)khz,
-                             rf_switch_band());
+    uint16_t k = (khz > UINT16_MAX) ? UINT16_MAX : (uint16_t)khz;
+    /* Judge only windows filled by a steady carrier. With PTT held and a
+     * keyed signal (CW, pauses in SSB) the window holds RF only part of the
+     * time and reads f × duty: 40 m at ~50 % reads as 80 m, and repeats
+     * often enough to trip. Such a window disagrees with the last few ms;
+     * a real filter error (steady carrier on another band) agrees. */
+    uint32_t sh = freq_window_hz(RF_BAND_SHORT_MS) / 1000u;
+    if (!band_khz_agree(k, (sh > UINT16_MAX) ? UINT16_MAX : (uint16_t)sh)) {
+        return;
+    }
+    band_t b = band_from_khz(k, rf_switch_band());
     if (b == BAND_NONE) {
         return;                       /* count unreliable — no verdict */
     }
@@ -195,6 +216,10 @@ static void check_rf(void)
     }
     s_amp_was_on = amp_on;
     check_band(st);
+    uint32_t txto = config_tx_timeout_ms();
+    if (amp_on && txto != 0u && timebase_elapsed(s_amp_on_t0, txto)) {
+        trip(PROT_TX_TIMEOUT);
+    }
     if (!amp_on || !calib_power_valid(meter_lpf())) {
         s_swr_bad = false;
         s_pwr_bad = false;
@@ -259,6 +284,11 @@ void protect_set_enabled(bool enabled)
         s_errors = 0;
         rf_switch_inhibit_clear(RFS_INHIBIT_PROTECT);
     }
+}
+
+const prot_snapshot_t *protect_snapshot(void)
+{
+    return &s_snap;
 }
 
 uint8_t protect_errors(void)

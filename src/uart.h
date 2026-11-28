@@ -20,6 +20,11 @@ void uart_init(void);
 /** Queue a byte for transmission. If the buffer is full, waits until the ISR
  *  frees space (no longer than one byte time, ~260 us). */
 void uart_putc(char c);
+/** Called repeatedly while uart_putc() waits for room. A long reply (cal, log)
+ *  does not fit the queue and would stall the main loop for tens of ms, with
+ *  the PA possibly transmitting; the main firmware runs the state machine and
+ *  protections from here. Must not print. Default: empty (weak). */
+void uart_wait_hook(void);
 void uart_puts(const char *s);
 /** Free space in the transmit queue, bytes: a line this long goes out without
  *  waiting (for telemetry, which must not delay the main loop). */

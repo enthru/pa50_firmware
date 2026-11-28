@@ -13,6 +13,7 @@
 #define UI_VIEW_H
 
 #include "config.h"
+#include "faultlog.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -25,6 +26,8 @@ typedef enum {
     UIV_BIAS,         /* bias adjust: running */
     UIV_INFO,         /* info */
     UIV_RESET_ASK,    /* settings reset: confirm by holding */
+    UIV_LOG,          /* fault log */
+    UIV_SAVER,        /* screensaver: falling snow */
     UIV_COUNT
 } ui_view_t;
 
@@ -37,20 +40,26 @@ typedef enum {
 
 /** Menu items, in screen order. */
 typedef enum {
-    UIM_BAND_MODE = 0,
+    UIM_BAND = 0,
     UIM_HANG,
     UIM_PEAK,
     UIM_PWR_LIMIT,
     UIM_SWR_LIMIT,
+    UIM_TXTO,
     UIM_BRIGHTNESS,
+    UIM_SAVER,
     UIM_SOUND,
     UIM_BIAS,
+    UIM_LOG,
     UIM_INFO,
     UIM_LANG,
     UIM_RESET,
     UIM_EXIT,
     UIM_COUNT
 } ui_menu_item_t;
+
+/** Snowflakes on the screensaver. */
+#define UI_FLAKES     16u
 
 /** How many menu items are visible at once. */
 #define UI_MENU_ROWS  5u
@@ -90,12 +99,25 @@ typedef struct {
     uint8_t  band_mode;     /* band_mode_t */
     bool     peak_on;
     bool     pwr_warn;      /* power close to the protection limit */
+    bool     temp_warn;     /* heatsink close to the overheating trip */
+    bool     manual;        /* manual band (no frequency measurement) */
+    bool     bars;          /* show power/SWR bars instead of the frequency */
+    uint8_t  pwr_limit_w;   /* power bar full scale */
+    uint16_t swr_limit_x100;/* tick on the SWR bar */
 
     /* Menu */
     uint8_t  menu_sel;      /* ui_menu_item_t */
     uint8_t  menu_top;      /* first visible item */
     bool     editing;       /* the value of the selected item is being edited */
     config_t cfg;           /* item values (while editing — the edited copy) */
+
+    /* Screensaver */
+    uint8_t  flake_x[UI_FLAKES];
+    uint8_t  flake_y[UI_FLAKES];
+
+    /* Fault log: newest first */
+    uint8_t  log_n;
+    faultlog_entry_t log[UI_MENU_ROWS];
 
     /* Bias adjust */
     uint16_t bias_left_s;

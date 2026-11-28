@@ -65,7 +65,7 @@ uint16_t rf_switch_last_khz(void);
 uint16_t rf_switch_last_vf_mv(void);
 /** true if a blocking operation of a few ms is acceptable now
  *  (DS18B20 poll, EEPROM write): the state machine is not measuring frequency
- *  or waiting for a relay. In RX such an operation delays the reaction to a
+ *  (including the band re-check after HANG) or waiting for a relay. In RX such an operation delays the reaction to a
  *  request by at most its duration; in TX — only the moment of leaving HANG. */
 bool rf_switch_can_block(void);
 /** true if there is no request and the state machine is in RX/INHIBIT (idle). */

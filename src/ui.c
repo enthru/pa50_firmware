@@ -11,6 +11,7 @@
 #include "calib.h"
 #include "cli.h"
 #include "config.h"
+#include "faultlog.h"
 #include "freq.h"
 #include "gfx.h"
 #include "meter.h"
@@ -27,7 +28,9 @@
 #include <stdint.h>
 
 /* ---- Button ----------------------------------------------------------------- */
-/** Debounce: the level must hold for this many polls (1 poll/ms). */
+/** Debounce: the raw level must stay unchanged this long, ms (by the clock,
+ *  not by poll count: a main loop pass can take several ms, and counting
+ *  polls stretched the debounce to ~80 ms, merging a fast double click). */
 #define UI_DEBOUNCE_MS     20u
 /** Hold threshold (agreed: ~0.8 s). */
 #define UI_HOLD_MS         800u
@@ -67,6 +70,11 @@
 #define UI_WARN_BEEP_MS     30u
 #define UI_WARN_PERIOD_MS   500u
 
+/** Temperature warning: a short beep every this many ms. */
+#define UI_TEMP_BEEP_MS     2000u
+/** Carrier present (keeps the screensaver off) above this forward power, mW. */
+#define UI_BUSY_MW          500u
+
 /** SSD1306 contrast for brightness steps 1..4. */
 static const uint8_t CONTRAST[CONFIG_BRIGHTNESS_COUNT] PROGMEM = { 0x08, 0x40, 0xA0, 0xFF };
 
@@ -82,7 +90,8 @@ typedef enum { EV_NONE = 0, EV_CLICK, EV_HOLD, EV_DOUBLE } ui_event_t;
 
 /* Button */
 static uint32_t s_poll_ms;
-static uint8_t  s_db_cnt;
+static bool     s_raw;            /* last raw level */
+static uint32_t s_raw_ms;         /* when the raw level last changed */
 static bool     s_pressed;        /* after debouncing */
 static uint32_t s_press_ms;
 static bool     s_hold_fired;
@@ -117,9 +126,51 @@ static uint32_t s_freq_hz;
 static uint8_t  s_tune_i;
 static uint32_t s_tune_ms;
 
-/* Near-power-limit warning */
+/* Near-power-limit and temperature warnings */
 static bool     s_warn;
 static uint32_t s_warn_beep_ms;
+static bool     s_temp_warn;
+static uint32_t s_temp_beep_ms;
+
+/* Screensaver: after config_saver_ms() with nothing going on. The first
+ * press only wakes the display. */
+static uint32_t s_busy_ms;        /* last moment something was going on */
+static bool     s_swallow;        /* this press only wakes the display */
+static uint8_t  s_flake_x[UI_FLAKES];
+static uint8_t  s_flake_y[UI_FLAKES];
+static uint16_t s_rand = 0xACE1u;
+
+/** 16-bit xorshift: enough randomness for snow. */
+static uint8_t rnd(void)
+{
+    s_rand ^= (uint16_t)(s_rand << 7);
+    s_rand ^= (uint16_t)(s_rand >> 9);
+    s_rand ^= (uint16_t)(s_rand << 8);
+    return (uint8_t)s_rand;
+}
+
+static bool saver_on(void)
+{
+    uint32_t ms = config_saver_ms();
+    return ms != 0u && timebase_elapsed(s_busy_ms, ms);
+}
+
+/** One snow step per frame: even (big) flakes fall 1 px, odd ones 2 px,
+ *  with a random sideways drift; a flake leaving the bottom restarts on top. */
+static void snow_step(void)
+{
+    for (uint8_t i = 0; i < UI_FLAKES; i++) {
+        uint8_t r = rnd();
+        s_flake_y[i] = (uint8_t)(s_flake_y[i] + 1u + (i & 1u));
+        if (r & 0x10u) {
+            s_flake_x[i] = (uint8_t)(s_flake_x[i] + ((r & 1u) ? 1u : 0xFFu));
+        }
+        if (s_flake_y[i] >= 66u || s_flake_x[i] >= 128u) {
+            s_flake_y[i] = 0;
+            s_flake_x[i] = (uint8_t)(rnd() & 0x7Fu);
+        }
+    }
+}
 
 /* Frame */
 static ui_model_t s_model;
@@ -184,19 +235,21 @@ static ui_event_t button_poll(bool want_double)
 
     bool raw = !pins_key_level();
     bool edge = false;
-    if (raw != s_pressed) {
-        if (++s_db_cnt >= UI_DEBOUNCE_MS) {
-            s_pressed = raw;
-            s_db_cnt = 0;
-            edge = true;
-        }
-    } else {
-        s_db_cnt = 0;
+    if (raw != s_raw) {
+        s_raw = raw;
+        s_raw_ms = now;
+    }
+    if (raw != s_pressed && (uint32_t)(now - s_raw_ms) >= UI_DEBOUNCE_MS) {
+        s_pressed = raw;
+        edge = true;
     }
 
     if (edge) {
+        bool dim = saver_on();
         s_activity_ms = now;
+        s_busy_ms = now;
         if (s_pressed) {
+            s_swallow = dim;
             s_press_ms = now;
             s_hold_fired = false;
             s_second = s_click_pending && (uint32_t)(now - s_click_ms) <= UI_DOUBLE_MS;
@@ -217,12 +270,17 @@ static ui_event_t button_poll(bool want_double)
         s_hold_fired = true;
         s_second = false;
         s_activity_ms = now;
-        beep(UI_TICK_MS);
+        if (!s_swallow) beep(UI_TICK_MS);
         ev = EV_HOLD;
     }
     if (s_click_pending && (uint32_t)(now - s_click_ms) > UI_DOUBLE_MS) {
         s_click_pending = false;
         ev = EV_CLICK;
+    }
+    if (s_swallow) {
+        if (!s_pressed) s_swallow = false;   /* the waking press is over */
+        s_click_pending = false;
+        return EV_NONE;
     }
     return ev;
 }
@@ -274,10 +332,16 @@ static void menu_next(void)
 static void edit_next(void)
 {
     switch (s_sel) {
-    case UIM_BAND_MODE:
-        /* ICOM / X-GU are not implemented yet: the Band input voltages have not
-         * been measured (README, "Limitations"). Until then only AUTO is available. */
-        s_edit.band_mode = BANDMODE_AUTO;
+    case UIM_BAND:
+        /* AUTO (BAND_NONE), then every band. ICOM / X-GU are not implemented
+         * yet: the Band input voltages have not been measured (README). */
+        s_edit.manual_band = (uint8_t)((s_edit.manual_band + 1u) % BAND_COUNT);
+        break;
+    case UIM_SAVER:
+        s_edit.saver_idx = (uint8_t)((s_edit.saver_idx + 1u) % CONFIG_SAVER_COUNT);
+        break;
+    case UIM_TXTO:
+        s_edit.txto_idx = (uint8_t)((s_edit.txto_idx + 1u) % CONFIG_TXTO_COUNT);
         break;
     case UIM_HANG:
         s_edit.hang_idx = (uint8_t)((s_edit.hang_idx + 1u) % CONFIG_HANG_STEP_COUNT);
@@ -310,6 +374,7 @@ static void menu_open(void)
     switch (s_sel) {
     case UIM_BIAS:  s_view = UIV_BIAS_ASK;  break;
     case UIM_INFO:  s_view = UIV_INFO;      break;
+    case UIM_LOG:   s_view = UIV_LOG;       break;
     case UIM_RESET: s_view = UIV_RESET_ASK; break;
     case UIM_EXIT:  menu_leave();           break;
     default:
@@ -365,10 +430,25 @@ static void handle_event(ui_event_t ev)
         (void)rf_switch_bias_mode(false);
         return;
     }
+    rfs_state_t st = rf_switch_state();
+    bool amp_on = (st == RFS_TX || st == RFS_HANG);
     switch (s_view) {
     case UIV_MAIN:
-        if (ev == EV_HOLD) {
+        if (amp_on && ev != EV_DOUBLE) {
+            /* Menu and meter mode would drop D4 with the transceiver's drive
+             * on RELAY5. Protections do this when they must; a stray press
+             * must not. (A double click only queues the next band.) */
+        } else if (ev == EV_HOLD) {
             menu_enter();
+        } else if (ev == EV_DOUBLE) {
+            /* Manual band: next band, wrapping 10 m -> 160 m (AUTO is skipped).
+             * rf_switch moves the LPF relay only in RX, so this is safe even
+             * while transmitting: the new band applies after the PA is off. */
+            config_t c = *eff_cfg();
+            c.manual_band = (uint8_t)(c.manual_band + 1u);
+            if (c.manual_band >= BAND_COUNT) c.manual_band = BAND_NONE + 1u;
+            request_save(&c);
+            beep(UI_TICK_MS);
         } else if (protect_errors()) {
             if (!protect_reset()) show_msg(UIMSG_ERR_KEPT);
         } else {
@@ -410,6 +490,13 @@ static void handle_event(ui_event_t ev)
         s_view = UIV_MENU;
         break;
     case UIV_INFO:
+        s_view = UIV_MENU;
+        break;
+    case UIV_LOG:
+        if (ev == EV_HOLD) {
+            faultlog_clear();
+            show_msg(UIMSG_RESET_DONE);
+        }
         s_view = UIV_MENU;
         break;
     default:
@@ -464,6 +551,27 @@ static void warn_service(void)
         }
     }
     s_warn = w;
+
+    /* Heatsink close to the overheating trip, with hysteresis. */
+    int16_t t;
+    bool t_ok = protect_temp_x10(&t);
+    if (!t_ok || t < PROT_TEMP_WARN_X10 - PROT_TEMP_WARN_HYST) {
+        s_temp_warn = false;
+    } else if (t >= PROT_TEMP_WARN_X10) {
+        if (!s_temp_warn || timebase_elapsed(s_temp_beep_ms, UI_TEMP_BEEP_MS)) {
+            s_temp_beep_ms = timebase_ms();
+            if (config_get()->sound >= SOUND_ALERTS) {
+                buzzer_beep(UI_WARN_BEEP_MS, BUZZER_DRIVE_DC);
+            }
+        }
+        s_temp_warn = true;
+    }
+
+    /* Anything going on keeps the display bright. */
+    if (st != RFS_RX && st != RFS_INHIBIT) s_busy_ms = timebase_ms();
+    if (protect_errors() || s_view != UIV_MAIN || meter_fwd_mw() >= UI_BUSY_MW) {
+        s_busy_ms = timebase_ms();
+    }
 }
 
 static void tune_service(void)
@@ -510,6 +618,14 @@ static void fill_model(ui_model_t *m)
     int16_t t;
 
     m->view = (st == RFS_BIAS) ? UIV_BIAS : s_view;
+    if (m->view == UIV_MAIN && saver_on()) {
+        m->view = UIV_SAVER;
+        snow_step();
+        for (uint8_t i = 0; i < UI_FLAKES; i++) {
+            m->flake_x[i] = s_flake_x[i];
+            m->flake_y[i] = s_flake_y[i];
+        }
+    }
     m->lang = c->lang;
     m->msg = (s_msg != UIMSG_NONE && !timebase_elapsed(s_msg_ms, UI_MSG_MS)) ? s_msg : UIMSG_NONE;
     m->hold_px = hold_px();
@@ -531,6 +647,18 @@ static void fill_model(ui_model_t *m)
     m->band_mode = config_get()->band_mode;
     m->peak_on = config_get()->peak_idx != 0u;
     m->pwr_warn = s_warn;
+    m->temp_warn = s_temp_warn;
+    m->manual = config_get()->manual_band != BAND_NONE;
+    m->bars = m->pwr_valid && s_peak_mw >= UI_SWR_MIN_MW;
+    m->pwr_limit_w = (uint8_t)(config_power_limit_mw() / 1000u);
+    m->swr_limit_x100 = config_swr_limit_x100();
+    m->log_n = 0;
+    for (uint8_t i = 0; i < UI_MENU_ROWS; i++) {
+        const faultlog_entry_t *e = faultlog_get(i);
+        if (e == 0) break;
+        m->log[i] = *e;
+        m->log_n++;
+    }
 
     m->menu_sel = s_sel;
     m->menu_top = s_top;
@@ -555,7 +683,8 @@ static void display_service(void)
         }
         s_frame_ms = timebase_ms();
         uint8_t br = eff_cfg()->brightness;
-        s_oled_ok = oled_frame_begin(pgm_read_byte(&CONTRAST[br < CONFIG_BRIGHTNESS_COUNT ? br : 0u]));
+        uint8_t contrast = pgm_read_byte(&CONTRAST[br < CONFIG_BRIGHTNESS_COUNT ? br : 0u]);
+        s_oled_ok = oled_frame_begin(contrast);
         if (!s_oled_ok) {
             return;
         }
@@ -602,7 +731,9 @@ void ui_init(void)
 void ui_service(void)
 {
     uint32_t now = timebase_ms();
-    bool want_double = (s_view == UIV_MENU);
+    /* Double click: in the menu, and on the main screen with a manual band. */
+    bool want_double = (s_view == UIV_MENU) ||
+                       (s_view == UIV_MAIN && eff_cfg()->manual_band != BAND_NONE);
     ui_event_t ev = button_poll(want_double);
 
     if (s_view == UIV_SPLASH) {

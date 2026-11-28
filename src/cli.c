@@ -10,6 +10,7 @@
 #include "band.h"
 #include "calib.h"
 #include "config.h"
+#include "faultlog.h"
 #include "freq.h"
 #include "meter.h"
 #include "pins.h"
@@ -48,11 +49,6 @@ static uint32_t s_tele_t0;
 
 /* ---- Output --------------------------------------------------------------- */
 
-static void put_watts(uint32_t mw)
-{
-    uart_put_fixed((int32_t)((mw + 50u) / 100u), 1);   /* 0.1 W */
-    uart_putc('W');
-}
 
 static void put_swr(uint16_t x100)
 {
@@ -86,45 +82,13 @@ static void print_errors(uint8_t e)
     if (e & PROT_SWR)             uart_puts_P(PSTR(" SWR"));
     if (e & PROT_OVERPOWER)       uart_puts_P(PSTR(" OVERPOWER"));
     if (e & PROT_BAND)            uart_puts_P(PSTR(" BAND_MISMATCH"));
+    if (e & PROT_TX_TIMEOUT)      uart_puts_P(PSTR(" TX_TIMEOUT"));
 }
 
-static void cmd_status(void)
-{
-    uint32_t hz;
-    (void)freq_read(&hz);
-    int16_t t;
-    bool t_ok = protect_temp_x10(&t);
-
-    uart_puts_P(PSTR("state="));  uart_puts(rf_switch_state_name(rf_switch_state()));
-    uart_puts_P(PSTR(" band="));  uart_puts(band_name(rf_switch_band()));
-    uart_puts_P(PSTR(" f="));     uart_put_u32(hz);
-    uart_puts_P(PSTR("Hz P="));   put_watts(meter_fwd_mw());
-    uart_puts_P(PSTR(" Prev="));  put_watts(meter_rev_mw());
-    uart_puts_P(PSTR(" SWR="));   put_swr(meter_swr_x100());
-    uart_puts_P(PSTR(" (Vf="));   uart_put_u32(meter_fwd_mv());
-    uart_puts_P(PSTR("mV Vr="));  uart_put_u32(meter_rev_mv());
-    uart_puts_P(PSTR("mV curve=")); uart_puts_P(lpf_name_P(meter_lpf()));
-    if (!calib_power_valid(meter_lpf())) uart_puts_P(PSTR(" UNCAL"));
-    uart_puts_P(PSTR(")\r\n  V="));  uart_put_fixed(meter_supply_mv(), 3);
-    uart_puts_P(PSTR(" T="));
-    if (t_ok) uart_put_fixed(t, 1); else uart_puts_P(PSTR("--"));
-    uart_puts_P(PSTR(" hang="));  uart_put_u32(config_hang_ms());
-    uart_puts_P(PSTR("ms fan=")); uart_putc(pins_fan_get() ? '1' : '0');
-    uart_puts_P(PSTR(" meter=")); uart_putc(s_meter ? '1' : '0');
-    uart_puts_P(PSTR(" err="));   print_errors(protect_errors());
-    uart_newline();
-}
 
 static void cmd_help(void)
 {
-    uart_puts_P(PSTR(
-        "help | ver | status (s) | get | set <key> <value> | defaults\r\n"
-        "meter [on|off] | reset | bias | tele [on|off|<ms>] | hang\r\n"
-        "set keys: band_mode auto | hang <ms> | peak off|1|2|3|tx |\r\n"
-        "  pwr_limit 50|60 | swr_limit 1.5|2|2.5 | brightness 1-4 |\r\n"
-        "  sound off|alerts|all | lang en|ru\r\n"
-        "cal | cal pwr <W> | cal clear [all] | cal vref <mV> | cal vsup <mV>\r\n"
-        "cal save | cal default\r\n"));
+    uart_puts_P(PSTR("ver s get set defaults tele meter reset bias log cal (see README)\r\n"));
 }
 
 /* ---- Number parsing ------------------------------------------------------- */
@@ -290,9 +254,13 @@ static const char *sound_name_P(uint8_t s)
 static void cmd_get(void)
 {
     const config_t *c = config_get();
-    uart_puts_P(PSTR("band_mode="));
-    uart_puts_P(c->band_mode == BANDMODE_ICOM ? PSTR("icom") :
-                c->band_mode == BANDMODE_XGU ? PSTR("xgu") : PSTR("auto"));
+    uart_puts_P(PSTR("band="));
+    if (c->manual_band == BAND_NONE) uart_puts_P(PSTR("auto"));
+    else                             uart_puts(band_name((band_t)c->manual_band));
+    uart_puts_P(PSTR(" tx_timeout="));
+    uart_put_u32(config_tx_timeout_ms() / 60000u);
+    uart_puts_P(PSTR(" saver="));
+    uart_put_u32(config_saver_ms() / 60000u);
     uart_puts_P(PSTR(" hang="));       uart_put_u32(config_hang_ms());
     uart_puts_P(PSTR(" peak="));
     if (c->peak_idx == 0u)                         uart_puts_P(PSTR("off"));
@@ -324,11 +292,30 @@ static void cmd_set(char *args)
         uart_puts_P(PSTR("usage: set <key> <value> (help)\r\n"));
         return;
     }
-    if (is_P(key, PSTR("band_mode"))) {
-        if (is_P(val, PSTR("auto"))) { c.band_mode = BANDMODE_AUTO; ok = true; }
-        else if (is_P(val, PSTR("icom")) || is_P(val, PSTR("xgu"))) {
-            uart_puts_P(PSTR("not implemented yet: Band input voltages not measured\r\n"));
-            return;
+    if (is_P(key, PSTR("band"))) {
+        /* auto, or a band name with or without the trailing m: 160, 40, 40m. */
+        if (is_P(val, PSTR("auto"))) { c.manual_band = BAND_NONE; ok = true; }
+        size_t n = strlen(val);
+        for (uint8_t b = 1; b < BAND_COUNT; b++) {
+            const char *nm = band_name((band_t)b);
+            if (strncmp(val, nm, n) == 0 &&
+                (nm[n] == '\0' || (nm[n] == 'm' && nm[n + 1] == '\0'))) {
+                c.manual_band = b; ok = true;
+            }
+        }
+    } else if (is_P(key, PSTR("tx_timeout"))) {
+        static const uint8_t TXTO[CONFIG_TXTO_COUNT] PROGMEM = CONFIG_TXTO_STEPS_MIN;
+        if (parse_u16(val, &v)) {
+            for (uint8_t i = 0; i < CONFIG_TXTO_COUNT; i++) {
+                if (pgm_read_byte(&TXTO[i]) == v) { c.txto_idx = i; ok = true; }
+            }
+        }
+    } else if (is_P(key, PSTR("saver"))) {
+        static const uint8_t SAVER[CONFIG_SAVER_COUNT] PROGMEM = CONFIG_SAVER_STEPS_MIN;
+        if (parse_u16(val, &v)) {
+            for (uint8_t i = 0; i < CONFIG_SAVER_COUNT; i++) {
+                if (pgm_read_byte(&SAVER[i]) == v) { c.saver_idx = i; ok = true; }
+            }
         }
     } else if (is_P(key, PSTR("hang"))) {
         if (parse_u16(val, &v)) {
@@ -386,6 +373,31 @@ static void cmd_defaults(void)
     if (apply_cfg(&c)) {
         uart_puts_P(PSTR("settings reset to defaults (calibration kept)\r\n"));
         cmd_get();
+    }
+}
+
+/* ---- Fault log ------------------------------------------------------------ */
+
+static void cmd_log(const char *arg)
+{
+    if (is_P(arg, PSTR("clear"))) {
+        faultlog_clear();
+        uart_puts_P(PSTR("log cleared\r\n"));
+        return;
+    }
+    if (faultlog_count() == 0u) {
+        uart_puts_P(PSTR("no faults\r\n"));
+    }
+    for (uint8_t i = 0; i < faultlog_count(); i++) {
+        const faultlog_entry_t *e = faultlog_get(i);
+        uart_put_u32(i + 1u);
+        uart_puts_P(PSTR(":"));
+        print_errors(e->cause);
+        uart_puts_P(PSTR(" P="));    uart_put_fixed(e->v.p_dw, 1);
+        uart_puts_P(PSTR("W SWR=")); put_swr(e->v.swr_x100);
+        uart_puts_P(PSTR(" f="));    uart_put_u32(e->v.khz);
+        uart_puts_P(PSTR("kHz T=")); uart_put_fixed(e->v.t_x10, 1);
+        uart_newline();
     }
 }
 
@@ -447,19 +459,6 @@ static void cmd_tele(char *arg)
     uart_puts_P(s_tele_ms ? PSTR("telemetry on\r\n") : PSTR("telemetry off\r\n"));
 }
 
-static void cmd_hang(void)
-{
-    if (!rf_switch_idle()) {
-        uart_puts_P(PSTR("busy: change settings in RX\r\n"));
-        return;
-    }
-    config_t cfg = *config_get();
-    cfg.hang_idx = (uint8_t)((cfg.hang_idx + 1u) % CONFIG_HANG_STEP_COUNT);
-    config_set(&cfg);
-    uart_puts_P(PSTR("TX hang = "));
-    uart_put_u32(config_hang_ms());
-    uart_puts_P(PSTR(" ms\r\n"));
-}
 
 static void execute(char *line)
 {
@@ -471,9 +470,8 @@ static void execute(char *line)
     if (strcmp_P(cmd, PSTR("help")) == 0) {
         cmd_help();
     } else if (strcmp_P(cmd, PSTR("status")) == 0 || strcmp_P(cmd, PSTR("s")) == 0) {
-        cmd_status();
-    } else if (strcmp_P(cmd, PSTR("hang")) == 0) {
-        cmd_hang();
+        tele_line();           /* state: same fields as telemetry */
+        cmd_get();             /* settings */
     } else if (strcmp_P(cmd, PSTR("meter")) == 0) {
         if (is_P(rest, PSTR("on")))       cli_set_meter(true);
         else if (is_P(rest, PSTR("off"))) cli_set_meter(false);
@@ -487,6 +485,8 @@ static void execute(char *line)
         cmd_defaults();
     } else if (strcmp_P(cmd, PSTR("tele")) == 0) {
         cmd_tele(rest);
+    } else if (strcmp_P(cmd, PSTR("log")) == 0) {
+        cmd_log(rest);
     } else if (strcmp_P(cmd, PSTR("ver")) == 0) {
         uart_puts_P(PSTR("Micro PA50 fw " FW_VERSION " by enthru\r\n"));
     } else if (strcmp_P(cmd, PSTR("reset")) == 0) {
