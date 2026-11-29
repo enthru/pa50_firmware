@@ -508,9 +508,13 @@ static void handle_event(ui_event_t ev)
 
 static void peak_service(void)
 {
-    uint32_t p = meter_fwd_mw();
-    uint16_t swr = meter_swr_x100();
     uint8_t mode = config_get()->peak_idx;
+    /* Peak hold takes the fast (unsmoothed, ~1.7 ms) power: SSB voice peaks
+     * are much shorter than the 50 ms smoothing and would read low. Without
+     * hold the smoothed value keeps the digits steady. SWR stays smoothed:
+     * the fast forward and reflected samples are taken at different times. */
+    uint32_t p = (mode != 0u) ? meter_fwd_mw_fast() : meter_fwd_mw();
+    uint16_t swr = meter_swr_x100();
 
     bool started = false;
     if (!s_carrier && p >= UI_CARRIER_ON_MW) {

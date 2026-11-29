@@ -94,7 +94,7 @@ static void track_tx_peak(rfs_state_t st)
         s_tx_peak_mw = 0;
         s_tx_peak_swr = 0;
     }
-    uint32_t p = meter_fwd_mw();
+    uint32_t p = meter_fwd_mw_fast();     /* peak: unsmoothed, see ui.c peak_service */
     if (p > s_tx_peak_mw) {
         s_tx_peak_mw = p;
         s_tx_peak_swr = meter_swr_x100();

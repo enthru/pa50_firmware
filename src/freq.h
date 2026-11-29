@@ -55,4 +55,8 @@ bool freq_read(uint32_t *hz);
  *  consumer tracks its own number, and they do not interfere. */
 uint8_t freq_long_seq(void);
 
+/** Raw counter counts (÷16 pulses) over the 1 ms ending at freq_tick() ==
+ *  tick. Valid for the last FREQ_RING_MS ticks. */
+uint16_t freq_count_ms(uint16_t tick);
+
 #endif

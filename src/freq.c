@@ -108,6 +108,15 @@ bool freq_read(uint32_t *hz)
     return fresh;
 }
 
+uint16_t freq_count_ms(uint16_t tick)
+{
+    uint16_t c;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        c = s_ring[tick & FREQ_RING_MASK];
+    }
+    return c;
+}
+
 ISR(TIMER2_COMPA_vect)
 {
     uint16_t now = TCNT1;

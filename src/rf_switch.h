@@ -39,8 +39,10 @@ typedef enum {
                                         bypass, bridge TR1 measures the
                                         transceiver's power and SWR (it sits after RELAY5) */
 
-/** Below this forward voltage the frequency is not trusted (weak signal —
- *  the counter misses periods); the reasoning is in rf_switch.c. */
+/** Below this forward voltage the counter misses periods (weak signal):
+ *  measured on 10 m, steady carrier — exact at ≥ 99 mV (0.4 W), fails at
+ *  84 mV, no count below ~70 mV. Used by the display only; the band decision
+ *  relies on agreeing readings instead (rf_switch.c, RFS_MEAS_CONFIRM). */
 #define RFS_MIN_VF_MV  95u
 
 /** Initial setup: D4 = 0, LPF for start_band (the last one from EEPROM),

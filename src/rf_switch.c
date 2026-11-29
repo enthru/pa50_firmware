@@ -12,20 +12,27 @@
  *   RX         --request-->           MEASURE (automatic band)
  *   RX         --request, manual band--> TX (LPF preset while idle) or
  *                                     LPF_SETTLE (relay just switched)
- *   MEASURE    --no request-->        RX
- *   MEASURE    --3 windows in a row: same frequency (±1%), same band,
- *                 Vf ≥ RFS_MIN_VF_MV; LPF already set--> TX
+ *   MEASURE    --no request for RFS_MEAS_HOLD_MS--> RX
+ *   MEASURE    --3 agreeing 1 ms pairs: same frequency (±1%), same band
+ *                 (RFS_MEAS_CONFIRM); LPF already set--> TX
  *   MEASURE    --same, other LPF-->   LPF_SETTLE (relay switched)
  *   MEASURE    --RFS_MEASURE_TIMEOUT_MS without a decision--> NO_BAND
+ *   NO_BAND    --measuring goes on; decision as in MEASURE--> TX / LPF_SETTLE
  *   LPF_SETTLE --RFS_RELAY_SETTLE_MS, request present--> TX
  *   LPF_SETTLE --no request-->        RX
  *   TX         --no request-->        HANG (or straight to RX with hang = 0)
  *   HANG       --request-->           TX; over the first RFS_MEASURE_TIMEOUT_MS
  *                                     the band is re-checked (AUTO only):
- *                                     3 agreeing windows on another LPF -->
+ *                                     3 agreeing pairs on another LPF -->
  *                                     LPF_SETTLE (D4 = 0, relay switched)
  *   HANG       --hang expired-->      RX
- *   NO_BAND    --no request-->        RX
+ *   NO_BAND    --no request for RFS_MEAS_HOLD_MS--> RX
+ * Measuring never gives up while the request is held: with PTT pressed the
+ * operator may start speaking (SSB) long after the key, and the first syllable
+ * must still key the amplifier. Short request gaps do not restart it either:
+ * the request also comes from the RF detector Q11, which drops between
+ * syllables of SSB speech every few ms; the windows gathered so far are kept
+ * (the amplifier stays in bypass meanwhile).
  *   any        --inhibit-->           INHIBIT (D4 = 0 immediately)
  *   INHIBIT    --inhibit cleared and no request--> RX
  *   RX         --rf_switch_bias_mode(true)--> BIAS (LPF selected; D4 = 1
@@ -33,8 +40,8 @@
  *   BIAS       --false / timeout / request / inhibit--> RX (D4 = 0)
  * D4 = 1 only in TX, HANG and BIAS.
  *
- * Reaction time (AUTO): 3 ms to the first window + 2 × 2 ms confirmation
- * ≈ 7 ms on the same band, + RFS_RELAY_SETTLE_MS when the band changes.
+ * Reaction time (AUTO): ≥ 4 ms with a steady carrier on the same band
+ * (+ RFS_RELAY_SETTLE_MS when the band changes); in SSB typically ~70 ms.
  *
  * Hardware limitation: RELAY5 and the PA bias are switched by the same D4
  * line, so the firmware cannot ensure "relay first, then bias".
@@ -50,29 +57,30 @@
 #include <avr/io.h>
 #include <util/atomic.h>
 
-/** Counter window for the decision, ms: an 8 kHz step, ample for the bands. */
-#define RFS_MEAS_WINDOW_MS       2u
-/** The first decision comes after this many full ms since measuring began:
- *  the first ms may be partial (RF appeared mid-way), so it is skipped. */
-#define RFS_MEAS_FIRST_TICKS     (1u + RFS_MEAS_WINDOW_MS)
-/** How many windows in a row must agree in frequency (band_khz_agree) and
- *  band. On 10 m with weak drive the counter misses periods and gives random
- *  values (on the board: 3832, 5416, 1912 kHz instead of 28.35 MHz); with
- *  two windows comparing only the band, a random match selected the
- *  80/60/160 m filter at 28 MHz. Three windows with a 1% tolerance do not. */
+/** How many 1 ms readings must agree in frequency (band_khz_agree) and band
+ *  for a decision; each reading must itself agree with the ms before it.
+ *  Why so: in bypass the counter (÷16 → 1 ms counts) is exact only while the
+ *  RF envelope stays above its input sensitivity. Recorded on the board in
+ *  SSB (80 m, 3704 kHz = 231–232 counts): only ~15 % of the ms read right,
+ *  the rest are lower and spread evenly from 0 to 220 (periods lost when the
+ *  envelope dips); a higher count is rare (5 in 25 000, ≤ +7 %). Two adjacent
+ *  ms agree almost only when both are right, so a pair is the unit of
+ *  evidence; three pairs on the same frequency decide. In a replay of that
+ *  recording (2 446 start points) no foreign band was chosen; the median
+ *  time from a syllable to a decision dropped from ~340 to ~70 ms.
+ *  The forward voltage is not checked any more: sampled once per 6.7 ms ADC
+ *  cycle it rarely catches an SSB peak and only delayed the decision. A weak
+ *  steady carrier that the counter cannot count (on 10 m below ~0.4 W, see
+ *  RFS_MIN_VF_MV) gives random counts, which do not form agreeing pairs.
+ *  The pair also covers the first, partial ms of a burst. */
 #define RFS_MEAS_CONFIRM         3u
-/** Minimum forward voltage for a decision, mV at pin A1.
- *  In bypass the bridge measures the transceiver's power. Measured on the
- *  board (10 m, meter mode, decreasing power): at Vf ≥ 99 mV (0.4 W) the
- *  counter is right in every window, at 84 mV (0.3 W) it already fails
- *  (24.24 MHz instead of 28.35), below ~70 mV it does not count at all. The
- *  95 mV threshold is just above the failure point. The minimum drive is set
- *  by the counter input sensitivity (D11/D12, U4); firmware cannot lower it. The main guard against bad counts is RFS_MEAS_CONFIRM agreeing
- *  windows; this threshold only rejects a signal that is far too weak.
- *  (RFS_MIN_VF_MV lives in rf_switch.h: the display uses it too.) */
-/** No decision for longer than this — NO_BAND (frequency not in the table or
- *  the signal is too weak for the counter). */
+/** Readings older than this are not caught up after a long main loop pass. */
+#define RFS_MEAS_MAX_LAG         32u
+/** No decision for longer than this — NO_BAND is shown (frequency not in the
+ *  table or no signal yet); measuring continues while the request is held. */
 #define RFS_MEASURE_TIMEOUT_MS   30u
+/** Measuring survives request gaps this long, ms (pauses between syllables). */
+#define RFS_MEAS_HOLD_MS         250u
 /** LPF relay operate time including bounce, ms. The relay type is not
  *  given on the board; signal relays of this class operate in ≤ 5 ms with
  *  ≤ 5 ms bounce — 15 ms is taken with margin. To be checked with a datasheet/scope. */
@@ -87,12 +95,13 @@ static uint8_t   s_inhibit;          /* RFS_INHIBIT_* mask */
 static band_t    s_band;             /* band the LPF is set for */
 static uint16_t  s_last_khz;
 static uint32_t  s_t0_ms;            /* start of the current state */
-static uint16_t  s_meas_tick0;       /* freq_tick() at the start of measuring */
-static uint16_t  s_meas_next;        /* full ms to wait until the next window */
-static band_t    s_candidate;        /* band of the previous window */
-static uint16_t  s_cand_khz;         /* frequency of the previous window */
-static uint8_t   s_agree;            /* how many windows in a row agreed */
+static uint16_t  s_meas_tick;        /* last freq_tick() reading processed */
+static uint16_t  s_prev_khz;         /* reading of the ms before (pair check) */
+static band_t    s_candidate;        /* band being confirmed */
+static uint16_t  s_cand_khz;         /* its frequency */
+static uint8_t   s_agree;            /* how many pairs agreed with the candidate */
 static uint16_t  s_last_vf_mv;       /* Vf at the last decision (log) */
+static uint32_t  s_req_ms;           /* last time a request was seen */
 static bool      s_verify;           /* TX re-entered from HANG: band being re-checked */
 static volatile uint8_t s_req_edge;  /* INT0: a falling edge since the last service() */
 
@@ -147,14 +156,12 @@ static bool request_active(void)
     return pins_txreq_active() || edge;
 }
 
-/** Restart the window sequence of the measurement. */
+/** Restart the measurement. */
 static void meas_reset(void)
 {
-    s_meas_tick0 = freq_tick();
-    s_meas_next  = RFS_MEAS_FIRST_TICKS;
-    s_candidate  = BAND_NONE;
-    s_cand_khz   = 0;
-    s_agree      = 0;
+    s_meas_tick = freq_tick();
+    s_prev_khz  = 0;
+    s_agree     = 0;
 }
 
 static void start_measure(void)
@@ -163,41 +170,44 @@ static void start_measure(void)
     enter(RFS_MEASURE);
 }
 
-/** Take the next window if it is due. need_vf: require Vf ≥ RFS_MIN_VF_MV
- *  (in bypass; in TX the bridge is after the LPF and a wrong filter shows
- *  little Vf, so the check is off there).
- *  @return the band confirmed by RFS_MEAS_CONFIRM windows in a row with
- *          matching frequency and band, BAND_NONE otherwise. */
-static band_t meas_window(bool need_vf)
+/** Process the 1 ms counter readings that arrived since the last call
+ *  (see RFS_MEAS_CONFIRM).
+ *  @return the confirmed band, BAND_NONE while undecided. */
+static band_t meas_window(void)
 {
-    uint16_t elapsed_ticks = (uint16_t)(freq_tick() - s_meas_tick0);
-    if (elapsed_ticks < s_meas_next) {
-        return BAND_NONE;
+    uint16_t now = freq_tick();
+    if ((uint16_t)(now - s_meas_tick) > RFS_MEAS_MAX_LAG) {
+        s_meas_tick = (uint16_t)(now - RFS_MEAS_MAX_LAG);
     }
-    s_meas_next = (uint16_t)(elapsed_ticks + RFS_MEAS_WINDOW_MS);
-
-    uint32_t hz = freq_window_hz(RFS_MEAS_WINDOW_MS);
-    uint16_t khz = (hz / 1000u > UINT16_MAX) ? UINT16_MAX : (uint16_t)(hz / 1000u);
-    uint16_t vf = adc_pin_mv(PIN_ADC_VFWD_CH);
-    /* Weak signal — do not trust the frequency (see RFS_MIN_VF_MV). */
-    band_t b = (!need_vf || vf >= RFS_MIN_VF_MV) ? band_from_khz(khz, s_band) : BAND_NONE;
-
-    if (b != BAND_NONE && b == s_candidate && band_khz_agree(khz, s_cand_khz)) {
-        s_agree++;
-    } else {
-        s_agree = (b != BAND_NONE) ? 1u : 0u;
+    while (s_meas_tick != now) {
+        s_meas_tick++;
+        uint16_t khz = (uint16_t)(freq_count_ms(s_meas_tick) * (FREQ_PRESCALER_DIV));
+        bool pair = band_khz_agree(khz, s_prev_khz);
+        s_prev_khz = khz;
+        band_t b = pair ? band_from_khz(khz, s_band) : BAND_NONE;
+        if (b == BAND_NONE) {
+            continue;                  /* no usable reading in this ms */
+        }
+        s_last_khz = khz;
+        if (s_agree != 0u && b == s_candidate && band_khz_agree(khz, s_cand_khz)) {
+            s_agree++;
+        } else {
+            s_candidate = b;
+            s_cand_khz  = khz;
+            s_agree     = 1;
+        }
+        if (s_agree >= RFS_MEAS_CONFIRM) {
+            s_last_vf_mv = adc_pin_mv(PIN_ADC_VFWD_CH);
+            return b;
+        }
     }
-    s_candidate = b;
-    s_cand_khz  = khz;
-    s_last_khz  = khz;
-    s_last_vf_mv = vf;
-    return (s_agree >= RFS_MEAS_CONFIRM) ? b : BAND_NONE;
+    return BAND_NONE;
 }
 
 /** Measuring in bypass, then keying TX on the confirmed band. */
 static void service_measure(void)
 {
-    band_t b = meas_window(true);
+    band_t b = meas_window();
     if (b != BAND_NONE) {
         if (b == s_band) {
             txen(true);
@@ -208,10 +218,10 @@ static void service_measure(void)
         }
         return;
     }
-    if (timebase_elapsed(s_t0_ms, RFS_MEASURE_TIMEOUT_MS)) {
+    if (s_state == RFS_MEASURE && timebase_elapsed(s_t0_ms, RFS_MEASURE_TIMEOUT_MS)) {
         /* For the log — what the counter measures now. */
-        uint32_t hz_now = freq_window_hz(RFS_MEAS_WINDOW_MS);
-        s_last_khz = (hz_now / 1000u > UINT16_MAX) ? UINT16_MAX : (uint16_t)(hz_now / 1000u);
+        s_last_khz = (uint16_t)(freq_count_ms(freq_tick()) * (FREQ_PRESCALER_DIV));
+        s_last_vf_mv = adc_pin_mv(PIN_ADC_VFWD_CH);
         enter(RFS_NO_BAND);
     }
 }
@@ -221,7 +231,7 @@ static void service_measure(void)
  *  PA off, relay switched, keyed again after it settles. */
 static void service_verify(void)
 {
-    band_t b = meas_window(false);
+    band_t b = meas_window();
     if (b != BAND_NONE) {
         s_verify = false;
         if (band_lpf(b) != band_lpf(s_band)) {
@@ -239,6 +249,11 @@ static void service_verify(void)
 void rf_switch_service(void)
 {
     bool req = request_active();
+    if (req) {
+        s_req_ms = timebase_ms();
+    }
+    /* Measuring: a gap shorter than RFS_MEAS_HOLD_MS keeps the measurement. */
+    bool req_hold = req || !timebase_elapsed(s_req_ms, RFS_MEAS_HOLD_MS);
 
     if (s_inhibit != 0u && s_state != RFS_INHIBIT) {
         txen(false);
@@ -272,7 +287,7 @@ void rf_switch_service(void)
         break;
 
     case RFS_MEASURE:
-        if (!req) {
+        if (!req_hold) {
             enter(RFS_RX);
         } else {
             service_measure();
@@ -315,8 +330,10 @@ void rf_switch_service(void)
         break;
 
     case RFS_NO_BAND:
-        if (!req) {
+        if (!req_hold) {
             enter(RFS_RX);
+        } else {
+            service_measure();
         }
         break;
 
