@@ -41,7 +41,10 @@
  * syllables of SSB speech every few ms; the windows gathered so far are kept
  * (the amplifier stays in bypass meanwhile).
  *   any        --inhibit-->           INHIBIT (D4 = 0 immediately)
- *   INHIBIT    --inhibit cleared and no request--> RX
+ *   INHIBIT    --inhibit cleared and no request--> RX; if the menu was the
+ *                                     only reason, also with the request held
+ *                                     (the menu closes on PTT: the transmission
+ *                                     goes on through MEASURE, in bypass first)
  *   RX         --rf_switch_bias_mode(true)--> BIAS (LPF selected; D4 = 1
  *                                         after RFS_RELAY_SETTLE_MS)
  *   BIAS       --false / timeout / request / inhibit--> RX (D4 = 0)
@@ -104,6 +107,7 @@
 
 static rfs_state_t s_state;          /* changed only in the main loop */
 static uint8_t   s_inhibit;          /* RFS_INHIBIT_* mask */
+static uint8_t   s_inhibit_seen;     /* every reason since INHIBIT was entered */
 static band_t    s_band;             /* band the LPF is set for */
 static uint16_t  s_last_khz;
 static uint32_t  s_t0_ms;            /* start of the current state */
@@ -273,6 +277,7 @@ void rf_switch_service(void)
 
     if (s_inhibit != 0u && s_state != RFS_INHIBIT) {
         txen(false);
+        s_inhibit_seen = s_inhibit;
         enter(RFS_INHIBIT);
     }
 
@@ -358,7 +363,9 @@ void rf_switch_service(void)
         break;
 
     case RFS_INHIBIT:
-        if (s_inhibit == 0u && !req) {
+        /* After a protection (or meter mode) the request must go away first:
+         * a stuck PTT does not key the amplifier again. */
+        if (s_inhibit == 0u && (!req || s_inhibit_seen == RFS_INHIBIT_MENU)) {
             enter(RFS_RX);
         }
         break;
@@ -413,11 +420,13 @@ uint32_t rf_switch_bias_left_ms(void)
 
 void rf_switch_inhibit_set(uint8_t mask)
 {
-    s_inhibit |= mask;
     txen(false);
     if (s_state != RFS_INHIBIT) {
+        s_inhibit_seen = 0;
         enter(RFS_INHIBIT);
     }
+    s_inhibit |= mask;
+    s_inhibit_seen |= mask;
 }
 
 void rf_switch_inhibit_clear(uint8_t mask)

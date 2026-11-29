@@ -139,7 +139,9 @@ shows `---` and SWR/power protection is inactive on that filter.
 
 While holding, a bar grows at the bottom and a tick sounds when the hold
 registers. The amplifier is in bypass while the menu is open. After 20 s
-without presses the menu closes without saving. While the PA is transmitting, a click
+without presses, or on a TX request (PTT or RF), the menu closes without
+saving; the transmission then goes on as usual (frequency measured in bypass,
+then TX). While the PA is transmitting, a click
 or hold on the main screen is ignored (the bypass relay would switch under
 the transceiver's drive); a double click still picks the next band, applied
 after TX.

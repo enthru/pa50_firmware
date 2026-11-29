@@ -749,8 +749,10 @@ void ui_service(void)
     handle_event(ev);
     bias_service();
 
+    /* The menu closes on a TX request (PTT or RF) — an unsaved edit is
+     * dropped — and after UI_IDLE_MS without presses. */
     if (s_view != UIV_MAIN && s_view != UIV_SPLASH && s_view != UIV_BIAS &&
-        (uint32_t)(now - s_activity_ms) >= UI_IDLE_MS) {
+        (pins_txreq_active() || (uint32_t)(now - s_activity_ms) >= UI_IDLE_MS)) {
         menu_leave();
     }
 
