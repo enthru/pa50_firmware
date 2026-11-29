@@ -19,12 +19,19 @@
  *   MEASURE    --RFS_MEASURE_TIMEOUT_MS without a decision--> NO_BAND
  *   NO_BAND    --measuring goes on; decision as in MEASURE--> TX / LPF_SETTLE
  *   LPF_SETTLE --RFS_RELAY_SETTLE_MS, request present--> TX
- *   LPF_SETTLE --no request-->        RX
+ *   LPF_SETTLE --no request for RFS_MEAS_HOLD_MS--> RX (a short gap must not
+ *                                     lead back to MEASURE: a fresh decision on
+ *                                     the band just selected would key TX at
+ *                                     once, before the relay has settled)
  *   TX         --no request-->        HANG (or straight to RX with hang = 0)
- *   HANG       --request-->           TX; over the first RFS_MEASURE_TIMEOUT_MS
- *                                     the band is re-checked (AUTO only):
- *                                     3 agreeing pairs on another LPF -->
- *                                     LPF_SETTLE (D4 = 0, relay switched)
+ *   HANG       --request-->           TX; after a hang of RFS_MEAS_HOLD_MS or
+ *                                     longer (the operator could have changed
+ *                                     band) the band is re-checked over
+ *                                     RFS_VERIFY_MS (AUTO only): 3 agreeing
+ *                                     pairs on another LPF --> LPF_SETTLE
+ *                                     (D4 = 0, relay switched). Shorter HANGs
+ *                                     (request gaps of SSB/RF keying) neither
+ *                                     start nor restart the re-check.
  *   HANG       --hang expired-->      RX
  *   NO_BAND    --no request for RFS_MEAS_HOLD_MS--> RX
  * Measuring never gives up while the request is held: with PTT pressed the
@@ -81,6 +88,11 @@
 #define RFS_MEASURE_TIMEOUT_MS   30u
 /** Measuring survives request gaps this long, ms (pauses between syllables). */
 #define RFS_MEAS_HOLD_MS         250u
+/** Band re-check after HANG -> TX, ms. In SSB a decision takes ~70 ms
+ *  (median) and the request keeps dropping for a few ms (TX <-> HANG), so the
+ *  window spans those gaps; with no steady carrier in it nothing is judged
+ *  (PROT_BAND stays as the backstop). */
+#define RFS_VERIFY_MS            500u
 /** LPF relay operate time including bounce, ms. The relay type is not
  *  given on the board; signal relays of this class operate in ≤ 5 ms with
  *  ≤ 5 ms bounce — 15 ms is taken with margin. To be checked with a datasheet/scope. */
@@ -102,7 +114,9 @@ static uint16_t  s_cand_khz;         /* its frequency */
 static uint8_t   s_agree;            /* how many pairs agreed with the candidate */
 static uint16_t  s_last_vf_mv;       /* Vf at the last decision (log) */
 static uint32_t  s_req_ms;           /* last time a request was seen */
-static bool      s_verify;           /* TX re-entered from HANG: band being re-checked */
+static bool      s_verify;           /* TX re-entered from HANG: band being re-checked
+                                        (kept across TX <-> HANG gaps) */
+static uint32_t  s_verify_t0;        /* start of the re-check */
 static volatile uint8_t s_req_edge;  /* INT0: a falling edge since the last service() */
 
 /* INT0 on the falling edge: a request may be shorter than a main loop pass. The
@@ -115,7 +129,9 @@ ISR(INT0_vect)
 static void enter(rfs_state_t st)
 {
     s_state = st;
-    s_verify = false;
+    if (st != RFS_TX && st != RFS_HANG) {
+        s_verify = false;
+    }
     s_t0_ms = timebase_ms();
 }
 
@@ -241,7 +257,7 @@ static void service_verify(void)
         } else {
             s_band = b;                /* same relay: name only */
         }
-    } else if (timebase_elapsed(s_t0_ms, RFS_MEASURE_TIMEOUT_MS)) {
+    } else if (timebase_elapsed(s_verify_t0, RFS_VERIFY_MS)) {
         s_verify = false;              /* no steady carrier — nothing to judge */
     }
 }
@@ -295,9 +311,9 @@ void rf_switch_service(void)
         break;
 
     case RFS_LPF_SETTLE:
-        if (!req) {
+        if (!req_hold) {
             enter(RFS_RX);
-        } else if (timebase_elapsed(s_t0_ms, RFS_RELAY_SETTLE_MS)) {
+        } else if (req && timebase_elapsed(s_t0_ms, RFS_RELAY_SETTLE_MS)) {
             txen(true);
             enter(RFS_TX);
         }
@@ -318,10 +334,14 @@ void rf_switch_service(void)
 
     case RFS_HANG:
         if (req) {
+            /* Only a pause long enough to turn the band knob starts a
+             * re-check; a short gap continues the one in progress. */
+            bool long_pause = timebase_elapsed(s_t0_ms, RFS_MEAS_HOLD_MS);
             enter(RFS_TX);
-            if (manual == BAND_NONE) {
+            if (manual == BAND_NONE && long_pause) {
                 meas_reset();
                 s_verify = true;
+                s_verify_t0 = timebase_ms();
             }
         } else if (timebase_elapsed(s_t0_ms, config_hang_ms())) {
             txen(false);
@@ -427,7 +447,10 @@ uint16_t rf_switch_last_vf_mv(void)
 
 bool rf_switch_can_block(void)
 {
-    return s_state != RFS_MEASURE && s_state != RFS_LPF_SETTLE && !s_verify;
+    /* The re-check in TX does not block: the PA is already on, and the 1 ms
+     * readings are caught up afterwards (RFS_MEAS_MAX_LAG covers a DS18B20
+     * read or a display chunk), so it only costs a few ms of delay. */
+    return s_state != RFS_MEASURE && s_state != RFS_LPF_SETTLE;
 }
 
 bool rf_switch_idle(void)
