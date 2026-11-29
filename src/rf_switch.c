@@ -31,7 +31,9 @@
  *                                     band) the band is re-checked over
  *                                     RFS_VERIFY_MS (AUTO only): 3 agreeing
  *                                     pairs on another LPF --> LPF_SETTLE
- *                                     (D4 = 0, relay switched). Shorter HANGs
+ *                                     (D4 = 0; the relay is switched only
+ *                                     RFS_RELAY_SETTLE_MS later, once RELAY5
+ *                                     has released). Shorter HANGs
  *                                     (request gaps of SSB/RF keying) neither
  *                                     start nor restart the re-check.
  *   HANG       --hang expired-->      RX
@@ -124,6 +126,8 @@ static uint32_t  s_req_ms;           /* last time a request was seen */
 static bool      s_verify;           /* TX re-entered from HANG: band being re-checked
                                         (kept across TX <-> HANG gaps) */
 static uint32_t  s_verify_t0;        /* start of the re-check */
+static band_t    s_pending;          /* LPF_SETTLE: band to switch to once RELAY5
+                                        has released (BAND_NONE — none) */
 static volatile uint8_t s_req_edge;  /* INT0: a falling edge since the last service() */
 
 /* INT0 on the falling edge: a request may be shorter than a main loop pass. The
@@ -264,9 +268,12 @@ static void service_verify(void)
     if (b != BAND_NONE) {
         s_verify = false;
         if (band_lpf(b) != band_lpf(s_band)) {
+            /* The carrier is on: an LPF relay switched right after D4 = 0
+             * would open under power while RELAY5 is still releasing (and
+             * leave the PA output unloaded). LPF_SETTLE switches it later. */
             txen(false);
-            select_band(b);
             enter(RFS_LPF_SETTLE);
+            s_pending = b;
         } else {
             s_band = b;                /* same relay: name only */
         }
@@ -294,6 +301,7 @@ void rf_switch_service(void)
 
     switch (s_state) {
     case RFS_RX:
+        s_pending = BAND_NONE;         /* every way out of LPF_SETTLE leads here */
         if (manual != BAND_NONE) {
             /* Manual band: no frequency measurement. The LPF is preset while
              * idle (D4 = 0), so a request keys TX at once. */
@@ -327,9 +335,15 @@ void rf_switch_service(void)
     case RFS_LPF_SETTLE:
         if (!req_hold) {
             enter(RFS_RX);
-        } else if (req && timebase_elapsed(s_t0_ms, RFS_RELAY_SETTLE_MS)) {
-            txen(true);
-            enter(RFS_TX);
+        } else if (timebase_elapsed(s_t0_ms, RFS_RELAY_SETTLE_MS)) {
+            if (s_pending != BAND_NONE) {
+                select_band(s_pending);  /* RELAY5 released: switch, then settle */
+                s_pending = BAND_NONE;
+                enter(RFS_LPF_SETTLE);
+            } else if (req) {
+                txen(true);
+                enter(RFS_TX);
+            }
         }
         break;
 
