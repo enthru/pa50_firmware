@@ -34,6 +34,7 @@
 static char    s_line[CLI_LINE_MAX];
 static uint8_t s_len;
 static bool    s_overflow;
+static bool    s_after_cr;        /* previous byte was CR: an LF right after it is CRLF */
 static bool    s_meter;
 static uint16_t s_tele_ms;        /* telemetry period, 0 — off */
 static uint32_t s_tele_t0;
@@ -523,6 +524,13 @@ void cli_service(void)
 
     int16_t c;
     while ((c = uart_getc()) >= 0) {
+        /* The LF of a CRLF line ending is not input of its own: otherwise the
+         * LF after "bias\r" would end bias mode right away. */
+        bool lf_of_crlf = (c == '\n' && s_after_cr);
+        s_after_cr = (c == '\r');
+        if (lf_of_crlf) {
+            continue;
+        }
         /* In bias mode any input exits immediately. */
         if (rf_switch_state() == RFS_BIAS) {
             (void)rf_switch_bias_mode(false);

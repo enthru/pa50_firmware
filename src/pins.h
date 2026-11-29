@@ -49,6 +49,7 @@
 #include <avr/io.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <util/atomic.h>
 
 /* ---- Bit numbers ------------------------------------------------------- */
 
@@ -137,7 +138,12 @@ static inline bool pins_txen_get(void)
 static inline void pins_lpf_select(lpf_t lpf)
 {
     PORTD &= (uint8_t)~PORTD_LPF_MASK;
-    PORTB &= (uint8_t)~PORTB_LPF_MASK;
+    /* Two bits at once compile to in/andi/out, not sbi/cbi. The Timer0 ISR
+     * writes PB2 (buzzer): if it ended a beep between the read and the write,
+     * the stale PB2 = 1 would be written back and the buzzer would stay on. */
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        PORTB &= (uint8_t)~PORTB_LPF_MASK;
+    }
     switch (lpf) {
     case LPF_15_10M: PORTD |= _BV(PIN_LPF1_BIT); break;
     case LPF_30_17M: PORTD |= _BV(PIN_LPF2_BIT); break;
