@@ -14,8 +14,10 @@
  *                                     LPF_SETTLE (relay just switched)
  *   MEASURE    --no request for RFS_MEAS_HOLD_MS--> RX
  *   MEASURE    --3 agreeing 1 ms pairs: same frequency (±1%), same band
- *                 (RFS_MEAS_CONFIRM); LPF already set--> TX
- *   MEASURE    --same, other LPF-->   LPF_SETTLE (relay switched)
+ *                 (RFS_MEAS_CONFIRM); LPF already set and settled--> TX
+ *   MEASURE    --same, other LPF, or the relay selected less than
+ *                 RFS_RELAY_SETTLE_MS ago (start-up / reset with RF
+ *                 present)-->        LPF_SETTLE (relay switched)
  *   MEASURE    --RFS_MEASURE_TIMEOUT_MS without a decision--> NO_BAND
  *   NO_BAND    --measuring goes on; decision as in MEASURE--> TX / LPF_SETTLE
  *   LPF_SETTLE --RFS_RELAY_SETTLE_MS, request present--> TX
@@ -111,6 +113,7 @@ static uint8_t   s_inhibit_seen;     /* every reason since INHIBIT was entered *
 static band_t    s_band;             /* band the LPF is set for */
 static uint16_t  s_last_khz;
 static uint32_t  s_t0_ms;            /* start of the current state */
+static uint32_t  s_lpf_ms;           /* last LPF relay change */
 static uint16_t  s_meas_tick;        /* last freq_tick() reading processed */
 static uint16_t  s_prev_khz;         /* reading of the ms before (pair check) */
 static band_t    s_candidate;        /* band being confirmed */
@@ -152,6 +155,7 @@ static void select_band(band_t b)
     }
     s_band = b;
     pins_lpf_select(band_lpf(b));
+    s_lpf_ms = timebase_ms();
 }
 
 void rf_switch_init(band_t start_band)
@@ -229,11 +233,16 @@ static void service_measure(void)
 {
     band_t b = meas_window();
     if (b != BAND_NONE) {
-        if (b == s_band) {
+        if (b != s_band) {
+            select_band(b);
+        }
+        /* The relay may also have been energised just now by init: a reset
+         * (DTR when the port opens, WDT) with the transceiver transmitting
+         * decides within ~5 ms of start-up. */
+        if (timebase_elapsed(s_lpf_ms, RFS_RELAY_SETTLE_MS)) {
             txen(true);
             enter(RFS_TX);
         } else {
-            select_band(b);
             enter(RFS_LPF_SETTLE);
         }
         return;

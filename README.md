@@ -222,7 +222,7 @@ Connector J1, 38400 8N1. Opening the port with DTR asserted resets the MCU
 | `set <key> <value>` | change a setting (saved to EEPROM immediately) |
 | `defaults` | default settings (calibration untouched) |
 | `tele on` / `tele <ms>` / `tele off` | telemetry every 500 ms / 100–10000 ms / off |
-| `meter` / `meter on` / `meter off` | power meter mode: toggle / on / off |
+| `meter` / `meter on` / `meter off` | power meter mode: toggle / on / off (not turned on while the PA is transmitting) |
 | `reset` | clear a fault |
 | `bias` | bias adjust (any input exits) |
 | `log` / `log clear` | fault log, newest first / clear it |

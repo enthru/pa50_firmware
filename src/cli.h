@@ -34,7 +34,8 @@ void cli_init(void);
 /** Receive characters from UART and run completed lines. Non-blocking. */
 void cli_service(void);
 
-/** Power meter mode (toggled by the meter command or the button). */
+/** Power meter mode (toggled by the meter command or the button). Not
+ *  turned on while the PA is keyed (D4 = 1): the request is refused. */
 void cli_set_meter(bool on);
 bool cli_meter(void);
 

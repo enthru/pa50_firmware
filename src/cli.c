@@ -213,6 +213,12 @@ static void cmd_cal(char *args)
 
 void cli_set_meter(bool on)
 {
+    if (on && pins_txen_get()) {
+        /* PA keyed (TX/HANG). As with the FN button: dropping D4 under the
+         * transceiver's drive switches RELAY5 hot; only protections may. */
+        uart_puts_P(PSTR("busy: meter mode in RX\r\n"));
+        return;
+    }
     s_meter = on;
     if (on) {
         protect_set_enabled(false);
