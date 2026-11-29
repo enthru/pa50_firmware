@@ -168,11 +168,17 @@ static void check_supply(void)
  *  there is no signal in HANG). */
 static void check_band(rfs_state_t st)
 {
-    uint8_t seq = freq_long_seq();
+    /* The value and its window number must belong together: a window
+     * completing between the two reads would be judged twice (once under the
+     * old number, once under the new), and two windows trip. */
+    uint8_t seq;
+    uint32_t hz;
+    do {
+        seq = freq_long_seq();
+        (void)freq_read(&hz);
+    } while (seq != freq_long_seq());
     bool fresh = (seq != s_freq_seq);
     s_freq_seq = seq;
-    uint32_t hz;
-    (void)freq_read(&hz);
     if (st != RFS_TX || !timebase_elapsed(s_amp_on_t0, RF_BAND_CHECK_AFTER_MS)) {
         s_mismatch_count = 0;
         return;

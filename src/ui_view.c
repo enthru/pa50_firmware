@@ -496,7 +496,9 @@ static void draw_info(const ui_model_t *m)
 static void draw_log(const ui_model_t *m)
 {
     static const char CODES[] PROGMEM = "TMPSNSVLOVHISWRPWRLPFTOT";
-    char b[24];
+    /* Worst case "TMP 6554W 99.8 65.53 -3276°" + NUL = 29 bytes (log entries
+     * are not range-checked; a cold SWR trip at SWR >= 10 already needs 25). */
+    char b[32];
     draw_title(T_LOG_TITLE);
     if (m->log_n == 0u) {
         draw_line_P(0, txt(T_LOG_EMPTY));
