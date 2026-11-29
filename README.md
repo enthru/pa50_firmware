@@ -112,7 +112,7 @@ RF IN ─┬─ RF detector Q11 ────────────────
 ```
 ┌──────────────────┬──────┐
 │ PWR:29.3         │ AMP  │  AMP — amplifier (inverted while transmitting), BYP — meter, ERR — fault
-│ SWR:1.62         │ 300  │  TX hang time, ms
+│ SWR:1.62         │ 300  │  TX hang time in effect, ms (1.5s with the quick switch)
 │ FRQ:21.074MHz  P │ 15m  │  frequency (on a fault — its cause); P — peak hold on
 ├────────┬─────────┼──────┤
 │ V:13.8V│ T:34.4° │ AUTO │  supply, heatsink temperature, band mode
@@ -131,11 +131,19 @@ shows `---` and SWR/power protection is inactive on that filter.
 
 ### FN button
 
-| Where | Click | Hold (~0.8 s) | Double click |
-|---|---|---|---|
-| Main screen | clear a fault; without a fault — power meter mode on/off | menu | next band (only with a fixed band, 160 → … → 10 → 160) |
-| Menu list | next item | open item | exit |
-| Editing a value | next value | save | cancel |
+| Where | Click | Hold (~0.8 s) | Double click | Triple click |
+|---|---|---|---|---|
+| Main screen | clear a fault; without a fault — power meter mode on/off | menu | with a fixed band — next band (160 → … → 10 → 160); in AUTO — quick hang switch | quick hang switch |
+| Menu list | next item | open item | exit | — |
+| Editing a value | next value | save | cancel | — |
+
+Quick hang switch: the TX hang time changes from the menu value to 1.5 s
+and back — for going from CW or digital modes to SSB without the menu. A tick
+sounds; the hang cell on the main screen shows the time in effect. The
+switch is not saved: after power-up the menu value applies again, and the
+menu, `get` and `set hang` keep working with the menu value.
+On the main screen a single click now acts about 0.2 s after release (the
+firmware waits to see whether a second click follows).
 
 While holding, a bar grows at the bottom and a tick sounds when the hold
 registers. The amplifier is in bypass while the menu is open. After 20 s
@@ -144,14 +152,14 @@ saving; the transmission then goes on as usual (frequency measured in bypass,
 then TX). While the PA is transmitting, a click
 or hold on the main screen is ignored (the bypass relay would switch under
 the transceiver's drive); a double click still picks the next band, applied
-after TX.
+after TX, and the quick hang switch works at once, also during the hang time.
 
 ### Menu
 
 | Item | Values |
 |---|---|
 | Band | AUTO (by frequency) or a fixed band 160…10 m; with a fixed band a double click on the main screen steps to the next band |
-| TX hang | Off, 100, 200, 300, 500, 750 ms, 1, 1.5, 2, 3 s |
+| TX hang | Off, 100, 200, 300, 500, 750 ms, 1, 1.5, 2, 3 s (a triple click on the main screen switches to 1.5 s and back, see above) |
 | Peak hold | Off, 1, 2, 3 s, until TX (until the next carrier starts) |
 | Power limit | 50 / 60 W |
 | SWR limit | 1.5 / 2.0 / 2.5 |
@@ -232,7 +240,7 @@ protection trips.
 | `band` | `auto`, or `160 80 60 40 30 20 17 15 12 10` (fixed band) | `auto` |
 | `tx_timeout` | `0 1 2 3 5 10` (minutes, 0 = off) | `5` |
 | `saver` | `0 1 3 5 10` (minutes, 0 = off) | `5` |
-| `hang` | `0 100 200 300 500 750 1000 1500 2000 3000` | `300` |
+| `hang` | `0 100 200 300 500 750 1000 1500 2000 3000` (menu value; the quick switch is not shown) | `300` |
 | `peak` | `off 1 2 3 tx` | `off` |
 | `pwr_limit` | `50 60` | `60` |
 | `swr_limit` | `1.5 2 2.5` | `2.5` |

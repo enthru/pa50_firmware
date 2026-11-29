@@ -94,7 +94,7 @@ typedef struct {
     uint8_t  state;         /* ui_state_t */
     bool     tx;            /* PA keyed (TX/HANG/BIAS) */
     uint8_t  errors;        /* PROT_* mask */
-    uint16_t hang_ms;
+    uint16_t hang_ms;       /* in effect (the quick switch shows as 1.5s) */
     uint8_t  band;          /* band_t */
     uint8_t  band_mode;     /* band_mode_t */
     bool     peak_on;

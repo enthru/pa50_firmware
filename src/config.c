@@ -120,9 +120,21 @@ void config_set(const config_t *cfg)
     eeprom_update_block(&img, (void *)CONFIG_EE_ADDR, sizeof img);
 }
 
+static bool s_hang_long;
+
 uint16_t config_hang_ms(void)
 {
-    return HANG_STEPS_MS[s_cfg.hang_idx];
+    return s_hang_long ? CONFIG_HANG_LONG_MS : HANG_STEPS_MS[s_cfg.hang_idx];
+}
+
+void config_hang_long_set(bool on)
+{
+    s_hang_long = on;
+}
+
+bool config_hang_long(void)
+{
+    return s_hang_long;
 }
 
 uint32_t config_power_limit_mw(void)

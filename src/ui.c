@@ -86,7 +86,8 @@ static const char FW_P[] PROGMEM = FW_VERSION;
 static const uint8_t TUNE[] PROGMEM = { 6, 6, 6, 6, 18, 14, 6, 6, 24, 0 };
 #define UI_TUNE_UNIT_MS  10u
 
-typedef enum { EV_NONE = 0, EV_CLICK, EV_HOLD, EV_DOUBLE } ui_event_t;
+/* EV_CLICK, EV_DOUBLE, EV_TRIPLE: 1, 2, 3 clicks in a row (the order matters). */
+typedef enum { EV_NONE = 0, EV_HOLD, EV_CLICK, EV_DOUBLE, EV_TRIPLE } ui_event_t;
 
 /* Button */
 static uint32_t s_poll_ms;
@@ -95,9 +96,8 @@ static uint32_t s_raw_ms;         /* when the raw level last changed */
 static bool     s_pressed;        /* after debouncing */
 static uint32_t s_press_ms;
 static bool     s_hold_fired;
-static bool     s_click_pending;  /* click released, waiting for a possible second one */
-static uint32_t s_click_ms;
-static bool     s_second;         /* the second press of a double click is in progress */
+static uint8_t  s_clicks;         /* clicks released so far, waiting for one more */
+static uint32_t s_click_ms;       /* release of the last of them */
 static uint32_t s_activity_ms;    /* last press/release */
 
 /* Screens and menu */
@@ -222,9 +222,10 @@ static void beep(uint16_t ms)
 
 /* ---- Button ----------------------------------------------------------------- */
 
-/** Poll the button. want_double: this screen has a double click — then a
- *  click is reported UI_DOUBLE_MS late (waiting for a second one). */
-static ui_event_t button_poll(bool want_double)
+/** Poll the button. max_clicks: the most clicks in a row this screen tells
+ *  apart (1..3). A click sequence shorter than that is reported UI_DOUBLE_MS
+ *  after its last release (waiting for one more); max_clicks is reported at once. */
+static ui_event_t button_poll(uint8_t max_clicks)
 {
     uint32_t now = timebase_ms();
     ui_event_t ev = EV_NONE;
@@ -252,34 +253,28 @@ static ui_event_t button_poll(bool want_double)
             s_swallow = dim;
             s_press_ms = now;
             s_hold_fired = false;
-            s_second = s_click_pending && (uint32_t)(now - s_click_ms) <= UI_DOUBLE_MS;
-            s_click_pending = false;
         } else if (!s_hold_fired) {
-            if (s_second) {
-                ev = EV_DOUBLE;
-                s_second = false;
-            } else if (want_double) {
-                s_click_pending = true;
-                s_click_ms = now;
-            } else {
-                ev = EV_CLICK;
+            s_click_ms = now;
+            if (++s_clicks >= max_clicks) {
+                ev = (ui_event_t)(EV_CLICK - 1u + s_clicks);
+                s_clicks = 0;
             }
         }
     }
     if (s_pressed && !s_hold_fired && (uint32_t)(now - s_press_ms) >= UI_HOLD_MS) {
         s_hold_fired = true;
-        s_second = false;
+        s_clicks = 0;                 /* a hold ends the sequence: hold only */
         s_activity_ms = now;
         if (!s_swallow) beep(UI_TICK_MS);
         ev = EV_HOLD;
     }
-    if (s_click_pending && (uint32_t)(now - s_click_ms) > UI_DOUBLE_MS) {
-        s_click_pending = false;
-        ev = EV_CLICK;
+    if (s_clicks != 0u && !s_pressed && (uint32_t)(now - s_click_ms) > UI_DOUBLE_MS) {
+        ev = (ui_event_t)(EV_CLICK - 1u + s_clicks);
+        s_clicks = 0;
     }
     if (s_swallow) {
         if (!s_pressed) s_swallow = false;   /* the waking press is over */
-        s_click_pending = false;
+        s_clicks = 0;
         return EV_NONE;
     }
     return ev;
@@ -434,12 +429,18 @@ static void handle_event(ui_event_t ev)
     bool amp_on = (st == RFS_TX || st == RFS_HANG);
     switch (s_view) {
     case UIV_MAIN:
-        if (amp_on && ev != EV_DOUBLE) {
+        if (amp_on && ev < EV_DOUBLE) {
             /* Menu and meter mode would drop D4 with the transceiver's drive
              * on RELAY5. Protections do this when they must; a stray press
-             * must not. (A double click only queues the next band.) */
+             * must not. (Double and triple clicks only queue the next band
+             * or switch the hang time.) */
         } else if (ev == EV_HOLD) {
             menu_enter();
+        } else if (ev == EV_TRIPLE || (ev == EV_DOUBLE && eff_cfg()->manual_band == BAND_NONE)) {
+            /* Hang time: the menu value <-> CONFIG_HANG_LONG_MS (CW/digital ->
+             * SSB and back). Not saved; takes effect at once, also in HANG. */
+            config_hang_long_set(!config_hang_long());
+            beep(UI_TICK_MS);
         } else if (ev == EV_DOUBLE) {
             /* Manual band: next band, wrapping 10 m -> 160 m (AUTO is skipped).
              * rf_switch moves the LPF relay only in RX, so this is safe even
@@ -735,10 +736,9 @@ void ui_init(void)
 void ui_service(void)
 {
     uint32_t now = timebase_ms();
-    /* Double click: in the menu, and on the main screen with a manual band. */
-    bool want_double = (s_view == UIV_MENU) ||
-                       (s_view == UIV_MAIN && eff_cfg()->manual_band != BAND_NONE);
-    ui_event_t ev = button_poll(want_double);
+    /* Main screen: up to a triple click; menu: double; elsewhere single. */
+    uint8_t max_clicks = (s_view == UIV_MAIN) ? 3u : (s_view == UIV_MENU) ? 2u : 1u;
+    ui_event_t ev = button_poll(max_clicks);
 
     if (s_view == UIV_SPLASH) {
         if (timebase_elapsed(0, UI_SPLASH_MS)) {

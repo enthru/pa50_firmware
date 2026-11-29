@@ -262,7 +262,8 @@ static void cmd_get(void)
     uart_put_u32(config_tx_timeout_ms() / 60000u);
     uart_puts_P(PSTR(" saver="));
     uart_put_u32(config_saver_ms() / 60000u);
-    uart_puts_P(PSTR(" hang="));       uart_put_u32(config_hang_ms());
+    /* The menu value, not the quick switch: pa50top edits it from here. */
+    uart_puts_P(PSTR(" hang="));       uart_put_u32(pgm_read_word(&HANG_MS[c->hang_idx]));
     uart_puts_P(PSTR(" peak="));
     if (c->peak_idx == 0u)                         uart_puts_P(PSTR("off"));
     else if (c->peak_idx >= CONFIG_PEAK_UNTIL_TX)  uart_puts_P(PSTR("tx"));

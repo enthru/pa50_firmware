@@ -87,8 +87,18 @@ const config_t *config_get(void);
  *  written: ~3.4 ms per byte (datasheet, tWD_EEPROM). */
 void config_set(const config_t *cfg);
 
-/** TX hang time for the current setting, ms. */
+/** Hang time of the quick switch (triple click on the main screen), ms. */
+#define CONFIG_HANG_LONG_MS     1500u
+
+/** TX hang time in effect, ms: the menu setting, or CONFIG_HANG_LONG_MS while
+ *  the quick switch is on. */
 uint16_t config_hang_ms(void);
+
+/** Quick hang switch (main screen, for CW/digital -> SSB): on — the hang time
+ *  is CONFIG_HANG_LONG_MS instead of the menu value. Kept in RAM only:
+ *  after power-up it is off. */
+void config_hang_long_set(bool on);
+bool config_hang_long(void);
 
 /** Power protection limit for the current setting, mW. */
 uint32_t config_power_limit_mw(void);
